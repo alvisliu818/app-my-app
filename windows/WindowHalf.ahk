@@ -5,6 +5,7 @@
 ;   Win+Alt+1  左半屏        Win+Alt+2  右半屏     Win+Alt+3  铺满工作区
 ;   Win+Alt+4  还原原状      Win+Alt+0  把前台窗口设为目标
 ;   Win+Alt+G  保持状态开关  Win+Alt+I  窗口信息
+;   快捷键总开关在托盘菜单（不占热键），状态持久化，重启自动恢复
 ; 命令行（可用于快捷方式，一次操作后退出）：
 ;   WindowHalf.exe --left | --right | --full | --restore
 ; 目标窗口自动锁定：优先匹配 RedEagle.Monitor / REDAgent.exe，
@@ -16,6 +17,7 @@ APP := "WindowHalf"
 RunKey := "HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
 LogFile := A_ScriptDir "\WindowHalf.log"
 StateFile := A_ScriptDir "\WindowHalf.state"
+HKFile := A_ScriptDir "\WindowHalf.hotkeys"   ; 总开关持久化："on" / "off"
 gHwnd := 0
 gGuard := false
 gWarned := false
@@ -35,6 +37,11 @@ if !A_IsAdmin && !A_IsCompiled && !(A_Args.Length && A_Args[1] = "--no-elevate")
 }
 
 BuildTray()
+if IsHotkeysSuspended() {
+    Suspend(1)
+    SyncMenu()
+    Log("hotkeys restored off")
+}
 Log("started admin=" A_IsAdmin " compiled=" A_IsCompiled " screen=" A_ScreenWidth "x" A_ScreenHeight)
 
 ; 命令行单次模式：执行一个操作后退出，方便做快捷方式 / 自检。
@@ -67,6 +74,35 @@ return
 #!g::ToggleGuard()
 #!i::ShowInfo()
 
+; ---------------- 热键总开关（仅托盘菜单切换，不占任何热键） ----------------
+ToggleHotkeys(state := -1) {
+    global APP
+    Suspend(state)          ; -1=切换 1=挂起(禁用) 0=恢复(启用)
+    SaveHotkeySwitch(A_IsSuspended)
+    SyncMenu()
+    TrayTip(A_IsSuspended ? "快捷键已全部关闭（托盘菜单可重新打开）" : "快捷键已启用", APP)
+    Log("hotkeys " (A_IsSuspended ? "off" : "on"))
+}
+
+IsHotkeysSuspended() {
+    global HKFile
+    try {
+        return Trim(FileRead(HKFile), " `t`r`n") = "off"
+    } catch {
+        return false
+    }
+}
+
+SaveHotkeySwitch(sus) {
+    global HKFile
+    try {
+        f := FileOpen(HKFile, "w")
+        f.Write(sus ? "off" : "on")
+        f.Close()
+    } catch {
+    }
+}
+
 ; ---------------- 托盘 ----------------
 BuildTray() {
     t := A_TrayMenu
@@ -76,6 +112,7 @@ BuildTray() {
     t.Add("铺满工作区", (*) => Arrange("full"))
     t.Add("还原原状", (*) => RestoreOriginal())
     t.Add()
+    t.Add("启用快捷键", (*) => ToggleHotkeys())
     t.Add("锁定前台窗口为目标", (*) => LockForeground())
     t.Add("保持状态", (*) => ToggleGuard())
     t.Add("开机自启", (*) => ToggleAutoStart())
@@ -96,6 +133,10 @@ SyncMenu() {
         t.Check("保持状态")
     else
         t.Uncheck("保持状态")
+    if !A_IsSuspended
+        t.Check("启用快捷键")
+    else
+        t.Uncheck("启用快捷键")
     if IsAutoStart()
         t.Check("开机自启")
     else
