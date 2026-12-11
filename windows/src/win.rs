@@ -193,6 +193,10 @@ pub fn snappable(hwnd: i64) -> bool {
     unsafe {
         let h = hwnd as HWND;
         if IsWindow(h) == 0 { return false; }
+        let mut buf = [0u16; 256];
+        GetClassNameW(h, buf.as_mut_ptr(), 256);
+        // 红蜘蛛接收窗口自己管最大化/尺寸，别让贴边钩子把它拖成半屏/四分之一
+        if from_wide(&buf).eq_ignore_ascii_case("RedEagle.Monitor") { return false; }
         let mut rc: RECT = Default::default();
         if GetWindowRect(h, &mut rc) == 0 { return false; }
         style_snappable(GetWindowLongPtrW(h, GWL_STYLE), GetWindowLongPtrW(h, GWL_EXSTYLE),
