@@ -34,9 +34,9 @@ Tauri 2 + Rust（Win32 API）实现的窗口布局管理器，放在 `app-my-app
    - 默认热键 `Win+Alt+方向键` 直接贴边（可自定义）。
 7. **快捷键自定义 / 留空 / 全关 / 占用检测**：23 个动作逐项改键，留空即禁用，总开关一键全关；
    「检测占用」给出逐键状态、WM_GETHOTKEY 确证结果、可疑进程候选，并支持「关闭候选 → 自动重测 → 推断占用者」的排除法（详见第三节）。
-8. **红蜘蛛窗口盒**（内置，见第九节）：把红蜘蛛广播弹的无边框全屏窗口 `SetParent` 塞进一个普通窗口，
+8. **红蜘蛛窗口盒**（见第八节）：把红蜘蛛广播弹的无边框全屏窗口 `SetParent` 塞进一个普通窗口，
    子窗口物理上越不出宿主客户区，霸不了屏；平时隐藏，一全屏就弹出，关窗即本轮放行。
-9. **键鼠守卫**（见第十节）：红蜘蛛「锁键鼠」时用 `redhooks.dll` 装全局键鼠钩子，守卫会找到并结束那个
+9. **键鼠守卫**（见第九节）：红蜘蛛「锁键鼠」时用 `redhooks.dll` 装全局键鼠钩子，守卫会找到并结束那个
    钩子线程——钩子随线程销毁，键盘鼠标立刻恢复，广播画面在别的线程上照常刷新。
 
 ## 三、快捷键（可自定义 / 可留空 / 可全关 / 可检测占用）
@@ -153,57 +153,11 @@ cargo build --release
   所以本版不自动 UAC 提权；个别特权进程窗口若改不动，右键 `winlayout.exe` → 以管理员身份运行即可。
 - Windows 自带「贴靠窗口」若同时开启，拖到屏幕边缘可能与本工具叠加生效，可在设置里关掉本工具的贴边。
 
-## 八、RedSpiderBox · 红蜘蛛窗口盒
-
-> 这个能力现在**已内置进 WinLayout**（见第九节），日常用内置版即可；
-> `RedSpiderBox.exe` 作为独立的单文件版保留，适合不想常驻 WinLayout 的场合。
+## 八、内置窗口盒（WinLayout 版）
 
 红蜘蛛（`D:\programs\Red Spider\REDAgent.exe`）广播时会自己弹一个无边框全屏窗口，把整个桌面盖掉。
-`RedSpiderBox.exe` 把那个窗口**物理上塞进一个普通窗口**：改成 `WS_CHILD` 再 `SetParent` 到宿主，
-子窗口不可能越出宿主客户区，所以它再“全屏”也只能待在框里。
-
-| 项 | 说明 |
-| --- | --- |
-| 识别 | 目标进程的顶层窗口、可见、无边框（`WS_POPUP` / 无 `WS_CAPTION`）、覆盖任一块显示器 ≥85% |
-| 处理 | 去 `WS_POPUP` / `WS_CAPTION` / `WS_THICKFRAME` / `WS_EX_TOPMOST`，加 `WS_CHILD`，`SetParent` 到宿主，按客户区大小摆放 |
-| 守护 | 120ms 一轮：窗口被重建、样式被改回、父窗口被摘掉、位置被摆回全屏都会重新套上；`WS_VISIBLE` 不强制，程序自己隐藏就让它隐藏 |
-| 还原 | 关窗或 `Ctrl+Alt+Shift+X` 时按记录的原始 style / exstyle / rect 还原 |
-| 清场 | 目标窗口销毁后计数归零，宿主回到待命 |
-
-### 用法
-
-```powershell
-RedSpiderBox.exe                                  # 默认盯 REDAgent / RedEagle.Monitor / repview / edpaper / PerformanceCheck
-RedSpiderBox.exe --dir="D:\programs\Red Spider"   # 按安装目录匹配，改名或多进程也认（推荐）
-RedSpiderBox.exe --clamp                          # 备选：不塞进本窗口，只去边框 + 加标题栏 + 限定位置
-RedSpiderBox.exe --min                            # 启动即最小化，后台盯着，任务栏点开就能看
-RedSpiderBox.exe --topmost                        # 宿主置顶
-RedSpiderBox.exe --w=1200 --h=675 --x=100 --y=100 # 宿主初始位置尺寸，之后记在 redspiderbox.state
-```
-
-热键：`Ctrl+Alt+Shift+R` 暂停/恢复（放行全屏）、`Ctrl+Alt+Shift+T` 置顶、`Ctrl+Alt+Shift+X` 还原并退出；
-右键宿主窗口有同样菜单。
-
-### 编译
-
-```powershell
-%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe /target:winexe /platform:x86 `
-  /out:RedSpiderBox.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll RedSpiderBox.cs
-```
-
-零第三方依赖，单文件 22 KB。必须 `x86`：目标进程是 32 位，同位数改 style 最稳。
-
-### 已知边界
-
-- 只解决「霸屏」。红蜘蛛的 `redhooks.dll` 全局键鼠钩子不受影响：老师开「锁定键鼠」时键盘照样被吞；
-  鼠标 confinement 每轮 `ClipCursor(NULL)` 会解掉。
-- `--clamp` 不和窗口位置较劲：只在它又铺满屏幕时才摆回去，用户自己拖走就随它。
-- 别同时让 WinLayout 的「保持状态守护」管同一个窗口，两边的样式改写会互相打回去。
-
-## 九、内置窗口盒（WinLayout 版）
-
-机制和第八节一样（去 `WS_POPUP`/`WS_CAPTION` → 加 `WS_CHILD` → `SetParent` 到宿主 → 按客户区摆放），
-但由 WinLayout 的系统线程统一驱动，和布局、热键、托盘共用一个进程、一份设置。
+这里把它**物理上塞进一个普通窗口**：改成 `WS_CHILD` 再 `SetParent` 到宿主，子窗口不可能越出宿主客户区，
+所以它再「全屏」也只能待在框里。整套由 WinLayout 的系统线程驱动，和布局、热键、托盘共用一个进程、一份设置。
 
 **开关的五个入口**
 
@@ -246,10 +200,9 @@ RedSpiderBox.exe --w=1200 --h=675 --x=100 --y=100 # 宿主初始位置尺寸，�
 - 32 位目标 × 64 位宿主：`SetWindowLongPtrW` + `SetParent` 实测生效（user32 内部跨位数处理）。
   用 32 位假全屏程序验证：套住后 style `0x56000000`（含 `WS_CHILD`、无 `WS_POPUP`/`WS_CAPTION`）、
   parent = 宿主、客户区 1043×557 与宿主 `GetClientRect` 完全一致，画面完整渲染且在框内被裁掉。
-- 窗口盒只管霸屏（第九节）；键鼠被锁交给第十节的键鼠守卫，两者互不影响。
-- 同一时间只留一个管理者：内置版和独立版 `RedSpiderBox.exe` 别同时开，样式会互相打回去。
+- 窗口盒只管霸屏（本节）；键鼠被锁交给第九节的键鼠守卫，两者互不影响。
 
-## 十、键鼠守卫（不让红蜘蛛锁键鼠）
+## 九、键鼠守卫（不让红蜘蛛锁键鼠）
 
 红蜘蛛的「锁定键鼠」不是 `BlockInput`，而是 `redhooks.dll` 用 `SetWindowsHookExW` 装**全局低级键鼠钩子**
 （该 DLL 导出 `_EnableInputMessage` / `_DisableInputMessage`，内部 `CreateThread` 起一条专用线程跑钩子消息循环）。
