@@ -213,7 +213,7 @@ namespace RedSpiderBox
                             o.Names.Add(n.Trim());
                         break;
                     case "--dir":
-                        o.Dir = val.Trim().TrimEnd('\\');
+                        o.Dir = val.Trim().Trim('"').TrimEnd('\\');
                         break;
                     case "--clamp":
                         o.ClampMode = true;
