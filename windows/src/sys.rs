@@ -427,14 +427,23 @@ unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
                 if (ms.pt.x - start.x).abs() + (ms.pt.y - start.y).abs() > 20 { c.drag_moved = true; }
             }
         } else if wp == WM_LBUTTONUP as usize {
-            if let Some((h, _, _)) = c.drag.take() {
+            if let Some((h, r0, _)) = c.drag.take() {
                 let moved = c.drag_moved;
                 c.drag_moved = false;
                 if moved && IsWindow(h as HWND) != 0 {
-                    // 用可视边界（DWM）判断贴边：窗口外矩形含隐形边框，直接用会误判贴边
-                    let cur = win::visible_rect(h);
-                    let ctrl = (GetAsyncKeyState(VK_CONTROL) as u16 & 0x8000) != 0;
-                    engine::snap_from_drag(&c.shared, h, cur, ctrl);
+                    // 只有「窗口本身被拖动了」才算拖窗口。在窗口里划选文字 / 拖滑块 / 拖内容时，
+                    // 窗口没动，但最大化窗口的四条边都贴着工作区边，以前会被当成贴边、缩成左上角那格。
+                    let mut rc: RECT = Default::default();
+                    GetWindowRect(h as HWND, &mut rc);
+                    let win_moved = (rc.left - r0[0]).abs() > 1 || (rc.top - r0[1]).abs() > 1
+                        || ((rc.right - rc.left) - r0[2]).abs() > 1
+                        || ((rc.bottom - rc.top) - r0[3]).abs() > 1;
+                    if win_moved {
+                        // 用可视边界（DWM）判断贴边：窗口外矩形含隐形边框，直接用会误判贴边
+                        let cur = win::visible_rect(h);
+                        let ctrl = (GetAsyncKeyState(VK_CONTROL) as u16 & 0x8000) != 0;
+                        engine::snap_from_drag(&c.shared, h, cur, ctrl);
+                    }
                 }
             }
         }
