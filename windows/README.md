@@ -143,3 +143,47 @@ cargo build --release
 - 旧 AHK 版有「以管理员重启」菜单项；实测普通权限即可改样式（旧版日志 admin=0 也成功），
   所以本版不自动 UAC 提权；个别特权进程窗口若改不动，右键 `winlayout.exe` → 以管理员身份运行即可。
 - Windows 自带「贴靠窗口」若同时开启，拖到屏幕边缘可能与本工具叠加生效，可在设置里关掉本工具的贴边。
+
+## 八、RedSpiderBox · 红蜘蛛窗口盒
+
+红蜘蛛（`D:\programs\Red Spider\REDAgent.exe`）广播时会自己弹一个无边框全屏窗口，把整个桌面盖掉。
+`RedSpiderBox.exe` 把那个窗口**物理上塞进一个普通窗口**：改成 `WS_CHILD` 再 `SetParent` 到宿主，
+子窗口不可能越出宿主客户区，所以它再“全屏”也只能待在框里。
+
+| 项 | 说明 |
+| --- | --- |
+| 识别 | 目标进程的顶层窗口、可见、无边框（`WS_POPUP` / 无 `WS_CAPTION`）、覆盖任一块显示器 ≥85% |
+| 处理 | 去 `WS_POPUP` / `WS_CAPTION` / `WS_THICKFRAME` / `WS_EX_TOPMOST`，加 `WS_CHILD`，`SetParent` 到宿主，按客户区大小摆放 |
+| 守护 | 120ms 一轮：窗口被重建、样式被改回、父窗口被摘掉、位置被摆回全屏都会重新套上；`WS_VISIBLE` 不强制，程序自己隐藏就让它隐藏 |
+| 还原 | 关窗或 `Ctrl+Alt+Shift+X` 时按记录的原始 style / exstyle / rect 还原 |
+| 清场 | 目标窗口销毁后计数归零，宿主回到待命 |
+
+### 用法
+
+```powershell
+RedSpiderBox.exe                                  # 默认盯 REDAgent / RedEagle.Monitor / repview / edpaper / PerformanceCheck
+RedSpiderBox.exe --dir="D:\programs\Red Spider"   # 按安装目录匹配，改名或多进程也认（推荐）
+RedSpiderBox.exe --clamp                          # 备选：不塞进本窗口，只去边框 + 加标题栏 + 限定位置
+RedSpiderBox.exe --min                            # 启动即最小化，后台盯着，任务栏点开就能看
+RedSpiderBox.exe --topmost                        # 宿主置顶
+RedSpiderBox.exe --w=1200 --h=675 --x=100 --y=100 # 宿主初始位置尺寸，之后记在 redspiderbox.state
+```
+
+热键：`Ctrl+Alt+Shift+R` 暂停/恢复（放行全屏）、`Ctrl+Alt+Shift+T` 置顶、`Ctrl+Alt+Shift+X` 还原并退出；
+右键宿主窗口有同样菜单。
+
+### 编译
+
+```powershell
+%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe /target:winexe /platform:x86 `
+  /out:RedSpiderBox.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll RedSpiderBox.cs
+```
+
+零第三方依赖，单文件 22 KB。必须 `x86`：目标进程是 32 位，同位数改 style 最稳。
+
+### 已知边界
+
+- 只解决「霸屏」。红蜘蛛的 `redhooks.dll` 全局键鼠钩子不受影响：老师开「锁定键鼠」时键盘照样被吞；
+  鼠标 confinement 每轮 `ClipCursor(NULL)` 会解掉。
+- `--clamp` 不和窗口位置较劲：只在它又铺满屏幕时才摆回去，用户自己拖走就随它。
+- 别同时让 WinLayout 的「保持状态守护」管同一个窗口，两边的样式改写会互相打回去。
