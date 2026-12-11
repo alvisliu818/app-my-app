@@ -460,7 +460,8 @@ unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
             if h != 0 && IsWindow(h as HWND) != 0 {
                 let mut pid: u32 = 0;
                 GetWindowThreadProcessId(h as HWND, &mut pid);
-                if pid != GetCurrentProcessId() && IsWindowVisible(h as HWND) != 0 {
+                if pid != GetCurrentProcessId() && IsWindowVisible(h as HWND) != 0
+                    && crate::win::snappable(h) {
                     let mut rc: RECT = Default::default();
                     GetWindowRect(h as HWND, &mut rc);
                     c.drag = Some((h, [rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top], ms.pt));

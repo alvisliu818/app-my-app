@@ -178,6 +178,28 @@ pub fn rect_to_norm(r: [i32; 4], wa: &RectPx) -> [f64; 4] {
      f(r[2] as f64 / wa.w as f64), f(r[3] as f64 / wa.h as f64)]
 }
 
+/// 贴边准入：只接受「普通应用窗口」。
+/// 工具浮窗（WS_EX_TOOLWINDOW）、DirectComposition 浮窗（WS_EX_NOREDIRECTIONBITMAP，
+/// 豆包/Chromium 的悬浮窗就是这种）、无标题栏的 POPUP（悬浮球/通知）和过小的窗口一律不碰——
+/// 它们要么没有系统边框，要么自己画整个窗口，改成带边框的普通窗口会直接显示错位。
+pub fn style_snappable(style: isize, ex: isize, w: i32, h: i32) -> bool {
+    if (style & WS_VISIBLE) == 0 { return false; }
+    if (ex & (WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP)) != 0 { return false; }
+    if (style & WS_POPUP) != 0 && (style & (WS_CAPTION | WS_THICKFRAME)) == 0 { return false; }
+    w >= 240 && h >= 160
+}
+
+pub fn snappable(hwnd: i64) -> bool {
+    unsafe {
+        let h = hwnd as HWND;
+        if IsWindow(h) == 0 { return false; }
+        let mut rc: RECT = Default::default();
+        if GetWindowRect(h, &mut rc) == 0 { return false; }
+        style_snappable(GetWindowLongPtrW(h, GWL_STYLE), GetWindowLongPtrW(h, GWL_EXSTYLE),
+            rc.right - rc.left, rc.bottom - rc.top)
+    }
+}
+
 /// 修复无边框/POPUP 窗口（WindowHalf 原有核心能力）。
 /// 记录原始 style/ex/rect 以支持「还原原状」。
 pub fn fix_style(hwnd: i64, base: &Path, store: &mut Store) -> bool {
@@ -186,6 +208,11 @@ pub fn fix_style(hwnd: i64, base: &Path, store: &mut Store) -> bool {
         if IsWindow(h) == 0 { return false; }
         let style = GetWindowLongPtrW(h, GWL_STYLE);
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        // DirectComposition 窗口没有重定向表面，自己画整个窗口；套上系统边框会内容错位/黑边。
+        if (ex & WS_EX_NOREDIRECTIONBITMAP) != 0 {
+            log_line(base, &format!("fix_style 跳过 hwnd={}：DirectComposition 浮窗（无重定向表面）", hwnd));
+            return false;
+        }
         let mut rc: RECT = Default::default();
         GetWindowRect(h, &mut rc);
         let cur = [rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top];
@@ -392,3 +419,43 @@ pub fn setup_dpi() {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normal_window_is_snappable() {
+        assert!(style_snappable(WS_VISIBLE | WS_OVERLAPPEDWINDOW, 0, 1200, 800));
+    }
+
+    #[test]
+    fn doubao_floating_window_is_not_snappable() {
+        // 豆包悬浮窗：WS_POPUP|VISIBLE|CLIPSIBLINGS|CLIPCHILDREN + NOREDIRECTIONBITMAP|TOOLWINDOW|TOPMOST
+        assert!(!style_snappable(0x9600_0000, 0x0020_0088, 1320, 1000));
+    }
+
+    #[test]
+    fn floating_ball_is_not_snappable() {
+        assert!(!style_snappable(0x9600_0000, 0x0020_0088, 52, 52));
+    }
+
+    #[test]
+    fn tool_window_and_borderless_popup_are_not_snappable() {
+        assert!(!style_snappable(WS_VISIBLE | WS_OVERLAPPEDWINDOW, WS_EX_TOOLWINDOW, 800, 600));
+        assert!(!style_snappable(WS_VISIBLE | WS_POPUP, 0, 800, 600));
+    }
+
+    #[test]
+    fn hidden_or_tiny_window_is_not_snappable() {
+        assert!(!style_snappable(WS_OVERLAPPEDWINDOW, 0, 800, 600));
+        assert!(!style_snappable(WS_VISIBLE | WS_OVERLAPPEDWINDOW, 0, 200, 150));
+    }
+
+    #[test]
+    fn resizable_popup_without_caption_is_snappable() {
+        // 自绘标题栏但保留 WS_THICKFRAME 的无边框窗口仍可贴边
+        assert!(style_snappable(WS_VISIBLE | WS_POPUP | WS_THICKFRAME, 0, 800, 600));
+    }
+}
+
