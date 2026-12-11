@@ -224,6 +224,15 @@ unsafe extern "system" fn sys_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_REFRESH => refresh(),
         WM_DETECT => run_detection(wp as u64),
         WM_DESTROY => PostQuitMessage(0),
+        // 注销/关机时进程会被结束：先把被套住的窗口摘出来，别让系统连带销毁
+        WM_QUERYENDSESSION => {
+            crate::boxwin::shutdown(&ctx().shared);
+            return 1;
+        }
+        WM_ENDSESSION => {
+            if wp != 0 { crate::boxwin::shutdown(&ctx().shared); }
+            return 0;
+        }
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
     }
     0
@@ -435,7 +444,11 @@ fn handle_tray(mouse: u32) {
                 let p = wide(&log_path(&base).to_string_lossy());
                 ShellExecuteW(0, op.as_ptr(), p.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
             }
-            ID_QUIT => std::process::exit(0),
+            ID_QUIT => {
+                // 退出前必须先还原并摘下被套住的红蜘蛛窗口，否则宿主销毁会把它一起关掉
+                crate::boxwin::shutdown(&c.shared);
+                std::process::exit(0)
+            }
             id if id >= ID_LAYOUT_BASE && id < ID_LAYOUT_BASE + layouts.len() as u32 => {
                 let l = &layouts[(id - ID_LAYOUT_BASE) as usize];
                 let _ = engine::apply_layout(&shared, &l.name);

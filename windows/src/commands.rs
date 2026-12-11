@@ -172,4 +172,9 @@ pub fn frontend_log(msg: String, shared: State<'_, SharedRef>) {
 }
 
 #[tauri::command]
-pub fn quit() { std::process::exit(0); }
+pub fn quit(shared: State<'_, SharedRef>) {
+    // 先把红蜘蛛窗口从盒子里摘出来再退出：宿主窗口销毁时 Windows 会连子窗口一起销毁，
+    // 不摘就会把正在广播的红蜘蛛窗口一起关掉。
+    crate::boxwin::shutdown(shared.inner());
+    std::process::exit(0);
+}

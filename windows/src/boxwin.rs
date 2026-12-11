@@ -315,10 +315,23 @@ fn matches(c: &ScanCtx, process: &str, exe: &str) -> bool {
     false
 }
 
+/// 由应用自己按源分辨率绘制的窗口：外部改大小只会裁切，不会缩放
+pub(crate) fn unscalable_broadcast(cls: &str) -> bool {
+    cls.eq_ignore_ascii_case("RedEagle.Monitor")
+}
+
 unsafe extern "system" fn scan_cb(h: HWND, lp: LPARAM) -> i32 {
     let c = &mut *(lp as *mut ScanCtx);
     if IsWindowVisible(h) == 0 || IsIconic(h) != 0 { return 1; }
     if GetAncestor(h, GA_ROOT) != h { return 1; }
+
+    let mut cls_buf = [0u16; 256];
+    GetClassNameW(h, cls_buf.as_mut_ptr(), 256);
+    let cls = from_wide(&cls_buf);
+    // 红蜘蛛的接收窗口按教师机源分辨率自绘：外部改大小只会裁切，不会缩放，
+    // 套进盒里就是黑边/丢画面。直接放行，让它保持自己的全屏窗口。
+    if unscalable_broadcast(&cls) { return 1; }
+
     let mut pid: u32 = 0;
     GetWindowThreadProcessId(h, &mut pid);
     if pid == 0 || pid == GetCurrentProcessId() { return 1; }
@@ -342,13 +355,11 @@ unsafe extern "system" fn scan_cb(h: HWND, lp: LPARAM) -> i32 {
     let (mw, mh) = (mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top);
     if (w as f64) < mw as f64 * 0.85 || (ht as f64) < mh as f64 * 0.85 { return 1; }
 
-    let mut cls_buf = [0u16; 256];
-    GetClassNameW(h, cls_buf.as_mut_ptr(), 256);
     let n = GetWindowTextLengthW(h);
     let mut tb = vec![0u16; (n + 2) as usize];
     GetWindowTextW(h, tb.as_mut_ptr(), (n + 2) as i32);
 
-    c.hits.push(Hit { hwnd: h as i64, title: from_wide(&tb), class: from_wide(&cls_buf), process });
+    c.hits.push(Hit { hwnd: h as i64, title: from_wide(&tb), class: cls, process });
     1
 }
 
@@ -574,6 +585,22 @@ pub fn info(s: &Shared) -> BoxInfoDto {
 pub fn shutdown(shared: &SharedRef) {
     if !has_ctx() { return; }
     let c = ctx();
+    // 先挂起：防止退出过程中 120ms 的 tick 又把刚摘下来的窗口套回去
+    c.paused = true;
+    PAUSE_REQ.store(false, Ordering::SeqCst);
     detach_all(shared, c);
     save_bounds(shared);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redspider_monitor_is_not_boxable() {
+        assert!(unscalable_broadcast("RedEagle.Monitor"));
+        assert!(unscalable_broadcast("redeagle.monitor"));
+        assert!(!unscalable_broadcast("RedEagle.MonitorPaint"));
+        assert!(!unscalable_broadcast("Chrome_WidgetWin_1"));
+    }
 }
