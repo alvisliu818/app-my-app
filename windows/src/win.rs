@@ -200,6 +200,32 @@ pub fn snappable(hwnd: i64) -> bool {
     }
 }
 
+unsafe extern "system" fn fill_max_cb(hwnd: HWND, _: LPARAM) -> i32 {
+    if IsWindowVisible(hwnd) == 0 || IsZoomed(hwnd) == 0 { return 1; }
+    let mut buf = [0u16; 256];
+    GetClassNameW(hwnd, buf.as_mut_ptr(), 256);
+    if !from_wide(&buf).eq_ignore_ascii_case("RedEagle.Monitor") { return 1; }
+    let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    let mut mi: MONITORINFO = Default::default();
+    mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    if GetMonitorInfoW(mon, &mut mi) == 0 { return 1; }
+    let mut rc: RECT = Default::default();
+    if GetWindowRect(hwnd, &mut rc) == 0 { return 1; }
+    let (mw, mh) = (mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top);
+    // 已经铺满就别动
+    if rc.left == mi.rcMonitor.left && rc.top == mi.rcMonitor.top
+        && rc.right - rc.left == mw && rc.bottom - rc.top == mh { return 1; }
+    SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mw, mh,
+        SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    1
+}
+
+/// 红蜘蛛的 WM_GETMINMAXINFO 把「最大化」限制在它自己的 1077×626；
+/// 检测到已最大化但没铺满显示器时，直接按显示器矩形铺满。
+pub fn fill_monitor_if_maximized() {
+    unsafe { EnumWindows(fill_max_cb, 0); }
+}
+
 /// 修复无边框/POPUP 窗口（WindowHalf 原有核心能力）。
 /// 记录原始 style/ex/rect 以支持「还原原状」。
 pub fn fix_style(hwnd: i64, base: &Path, store: &mut Store) -> bool {

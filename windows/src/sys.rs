@@ -217,7 +217,7 @@ unsafe extern "system" fn sys_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_TIMER => {
             if wp == TIMER_BOX { crate::boxwin::tick(&ctx().shared); }
             else if wp == TIMER_INPUT { crate::input::tick(&ctx().shared); }
-            else { engine::guard_tick(&ctx().shared); minimize_to_tray(); }
+            else { crate::win::fill_monitor_if_maximized(); engine::guard_tick(&ctx().shared); minimize_to_tray(); }
         }
         WM_BOX_OPEN => crate::boxwin::open(&ctx().shared),
         WM_BOX_RELEASE => crate::boxwin::release_all(&ctx().shared),
