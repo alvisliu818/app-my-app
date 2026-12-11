@@ -456,6 +456,9 @@ fn apply_frame(c: &BoxCtx, it: &Wrapped, topmost: bool) -> Option<[i32; 4]> {
         let ex = GetWindowLongPtrW(hw, GWL_EXSTYLE);
         if (ex & WS_EX_TOPMOST) != 0 {
             SetWindowLongPtrW(hw, GWL_EXSTYLE, ex & !WS_EX_TOPMOST);
+            // 只改 ex 样式不够，还要真的从 topmost 的 Z 序里退出来
+            SetWindowPos(hw, HWND_NOTOPMOST, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
 
         let mut br: RECT = Default::default();
@@ -471,10 +474,13 @@ fn apply_frame(c: &BoxCtx, it: &Wrapped, topmost: bool) -> Option<[i32; 4]> {
         let mh = (mi.rcMonitor.bottom - mi.rcMonitor.top) as f64;
         let full = (rc.right - rc.left) as f64 >= mw * 0.95
             && (rc.bottom - rc.top) as f64 >= mh * 0.95;
-        let zoomed = IsZoomed(hw) != 0;
+        let was_zoomed = IsZoomed(hw) != 0;
+        let iconic = IsIconic(hw) != 0;
+        // 真的退出最大化/最小化状态，而不是只把矩形改小
+        if was_zoomed || iconic { ShowWindow(hw, SW_RESTORE); }
         let box_moved = it.frame_box != box_rect;
 
-        if !had_frame || zoomed || full || box_moved {
+        if !had_frame || was_zoomed || iconic || full || box_moved {
             let after = if topmost { HWND_TOPMOST } else { HWND_TOP };
             SetWindowPos(hw, after, box_rect[0], box_rect[1], box_rect[2], box_rect[3],
                 SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
@@ -492,7 +498,8 @@ fn detach(c: &mut BoxCtx, it: &Wrapped) {
         if it.framed {
             SetWindowLongPtrW(hw, GWL_STYLE, it.style);
             SetWindowLongPtrW(hw, GWL_EXSTYLE, it.ex);
-            SetWindowPos(hw, HWND_NOTOPMOST, it.rect[0], it.rect[1], it.rect[2], it.rect[3],
+            let z = if (it.ex & WS_EX_TOPMOST) != 0 { HWND_TOPMOST } else { HWND_NOTOPMOST };
+            SetWindowPos(hw, z, it.rect[0], it.rect[1], it.rect[2], it.rect[3],
                 SWP_NOACTIVATE | SWP_FRAMECHANGED);
             log(c, &format!("放行加框窗口 hwnd={} {}", it.hwnd, it.title.chars().take(24).collect::<String>()));
             return;
@@ -500,7 +507,8 @@ fn detach(c: &mut BoxCtx, it: &Wrapped) {
         SetParent(hw, it.owner);
         SetWindowLongPtrW(hw, GWL_STYLE, it.style);
         SetWindowLongPtrW(hw, GWL_EXSTYLE, it.ex);
-        SetWindowPos(hw, HWND_NOTOPMOST, it.rect[0], it.rect[1], it.rect[2], it.rect[3],
+        let z = if (it.ex & WS_EX_TOPMOST) != 0 { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        SetWindowPos(hw, z, it.rect[0], it.rect[1], it.rect[2], it.rect[3],
             SWP_NOACTIVATE | SWP_FRAMECHANGED);
         log(c, &format!("还原 hwnd={} {}", it.hwnd, it.title.chars().take(24).collect::<String>()));
     }
