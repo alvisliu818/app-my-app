@@ -19,6 +19,8 @@ struct SysCtx {
     drag: Option<(i64, [i32; 4], POINT)>,
     drag_moved: bool,
     box_timer: bool,
+    /// Tauri 主窗口句柄（最小化时收进托盘要用）
+    main: HWND,
 }
 
 static SYS_PTR: AtomicIsize = AtomicIsize::new(0);
@@ -49,15 +51,15 @@ fn run(shared: SharedRef, app: AppHandle) {
             lpszClassName: cls.as_ptr(),
         };
         RegisterClassW(&wc);
-        let hwnd = CreateWindowExW(0, cls.as_ptr(), title.as_ptr(), 0,
-            0, 0, 0, 0, HWND_MESSAGE, 0, inst, 0);
+        let hwnd = CreateWindowExW(0, cls.as_ptr(), title.as_ptr(), WS_POPUP as u32,
+            0, 0, 0, 0, 0, 0, inst, 0);
         if hwnd == 0 {
             log_line(&shared.lock().unwrap().base, "系统窗口创建失败：托盘/热键不可用");
             return;
         }
         let boxed = Box::new(SysCtx {
             shared: shared.clone(), app: app.clone(), hwnd, hook: 0,
-            registered: Vec::new(), drag: None, drag_moved: false, box_timer: false,
+            registered: Vec::new(), drag: None, drag_moved: false, box_timer: false, main: 0,
         });
         SYS_PTR.store(Box::into_raw(boxed) as isize, Ordering::SeqCst);
         {
@@ -67,6 +69,7 @@ fn run(shared: SharedRef, app: AppHandle) {
         }
         refresh();      // 同时完成热键注册、钩子安装、定时器设置
         add_tray(hwnd);
+        ctx().main = find_main_window();
 
         let mut msg: MSG = Default::default();
         while GetMessageW(&mut msg, 0, 0, 0) > 0 {
@@ -214,7 +217,7 @@ unsafe extern "system" fn sys_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_TIMER => {
             if wp == TIMER_BOX { crate::boxwin::tick(&ctx().shared); }
             else if wp == TIMER_INPUT { crate::input::tick(&ctx().shared); }
-            else { engine::guard_tick(&ctx().shared); }
+            else { engine::guard_tick(&ctx().shared); minimize_to_tray(); }
         }
         WM_BOX_OPEN => crate::boxwin::open(&ctx().shared),
         WM_BOX_RELEASE => crate::boxwin::release_all(&ctx().shared),
@@ -227,10 +230,52 @@ unsafe extern "system" fn sys_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 }
 
 fn show_main(app: &AppHandle) {
+    // 从托盘叫回来：先把「最小化」状态还原，否则 show() 出来还是缩在任务栏
+    let c = ctx();
+    if c.main != 0 && unsafe { IsWindow(c.main) } != 0 {
+        // 不管是不是最小化都还原一次：被我们 SW_HIDE 的窗口从托盘叫回来时要能正常显示
+        unsafe { ShowWindow(c.main, SW_RESTORE); }
+    }
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.set_focus();
     }
+}
+
+/// 最小化 = 收进托盘：主窗口被最小化就把它藏起来（任务栏也不留），托盘双击/菜单再叫回来
+fn minimize_to_tray() {
+    let c = ctx();
+    if c.main == 0 || unsafe { IsWindow(c.main) } == 0 { c.main = find_main_window(); }
+    if c.main != 0 && unsafe { IsIconic(c.main) } != 0 {
+        unsafe { ShowWindow(c.main, SW_HIDE); }
+    }
+}
+
+/// 找 Tauri 主窗口：本进程里标题带 WinLayout 的那个顶层窗口
+fn find_main_window() -> HWND {
+    static FOUND: AtomicIsize = AtomicIsize::new(0);
+    FOUND.store(0, Ordering::SeqCst);
+    unsafe extern "system" fn cb(h: HWND, _l: LPARAM) -> i32 {
+        let mut pid: u32 = 0;
+        unsafe { GetWindowThreadProcessId(h, &mut pid) };
+        if pid != unsafe { GetCurrentProcessId() } { return 1; }
+        unsafe {
+            if IsWindowVisible(h) == 0 { return 1; }
+            let mut cls = [0u16; 128];
+            GetClassNameW(h, cls.as_mut_ptr(), 128);
+            let cls = from_wide(&cls);
+            if cls == "WinLayoutSys" || cls == BOX_CLASS { return 1; }
+            let n = GetWindowTextLengthW(h);
+            if n <= 0 { return 1; }
+            let mut tb = vec![0u16; (n + 2) as usize];
+            GetWindowTextW(h, tb.as_mut_ptr(), (n + 2) as i32);
+            let t = from_wide(&tb);
+            if t.contains("WinLayout") { FOUND.store(h as isize, Ordering::SeqCst); }
+        }
+        1
+    }
+    unsafe { EnumWindows(cb, 0); }
+    FOUND.load(Ordering::SeqCst) as HWND
 }
 
 /// 窗口盒总开关（托盘 / 热键 / 命令共用）
