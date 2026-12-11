@@ -282,6 +282,12 @@ fn save_bounds(shared: &SharedRef) {
 fn show(c: &BoxCtx, topmost: bool) {
     unsafe {
         if IsWindow(c.hwnd) == 0 { return; }
+        // 只有「加框窗口」时盒子本身不显示：加框窗口就是盒子
+        let need_host = c.items.is_empty() || c.items.iter().any(|w| !w.framed);
+        if !need_host {
+            if IsWindowVisible(c.hwnd) != 0 { ShowWindow(c.hwnd, SW_HIDE); }
+            return;
+        }
         // 只有真的隐藏时才 ShowWindow：SW_SHOWNOACTIVATE 会把最大化的窗口还原成普通大小，
         // 每 120ms 调一次就成了「点了放大闪一下又缩回去」
         if IsWindowVisible(c.hwnd) == 0 {
@@ -440,16 +446,21 @@ fn apply_frame(c: &BoxCtx, it: &Wrapped, topmost: bool) -> Option<[i32; 4]> {
         if IsWindow(hw) == 0 { return None; }
 
         let style = GetWindowLongPtrW(hw, GWL_STYLE);
-        let had_frame = (style & WS_OVERLAPPEDWINDOW) == WS_OVERLAPPEDWINDOW;
+        let had_frame = (style & WS_OVERLAPPEDWINDOW) == WS_OVERLAPPEDWINDOW
+            && (style & WS_POPUP) == 0;
         if !had_frame {
             let want = (style & !WS_POPUP) | WS_OVERLAPPEDWINDOW;
             SetWindowLongPtrW(hw, GWL_STYLE, want);
         }
+        // WindowHalf 的做法：顺手去掉目标自己的置顶，避免它盖住其它窗口
+        let ex = GetWindowLongPtrW(hw, GWL_EXSTYLE);
+        if (ex & WS_EX_TOPMOST) != 0 {
+            SetWindowLongPtrW(hw, GWL_EXSTYLE, ex & !WS_EX_TOPMOST);
+        }
 
-        let (w, ht) = client_size(c.hwnd);
-        let mut pt = POINT { x: 0, y: 0 };
-        ClientToScreen(c.hwnd, &mut pt);
-
+        let mut br: RECT = Default::default();
+        if GetWindowRect(c.hwnd, &mut br) == 0 { return None; }
+        let box_rect = [br.left, br.top, br.right - br.left, br.bottom - br.top];
         let mut rc: RECT = Default::default();
         GetWindowRect(hw, &mut rc);
         let mut mi = MONITORINFO::default();
@@ -461,7 +472,6 @@ fn apply_frame(c: &BoxCtx, it: &Wrapped, topmost: bool) -> Option<[i32; 4]> {
         let full = (rc.right - rc.left) as f64 >= mw * 0.95
             && (rc.bottom - rc.top) as f64 >= mh * 0.95;
         let zoomed = IsZoomed(hw) != 0;
-        let box_rect = [pt.x, pt.y, w, ht];
         let box_moved = it.frame_box != box_rect;
 
         if !had_frame || zoomed || full || box_moved {
@@ -597,9 +607,9 @@ pub fn tick(shared: &SharedRef) {
         };
         log(c, &format!("捕获 hwnd={} class={} {}x{} {}", hit.hwnd, hit.class,
             rc.right - rc.left, rc.bottom - rc.top, hit.title.chars().take(24).collect::<String>()));
-        show(c, topmost);
         if let Some(b) = apply(c, &it, topmost) { it.frame_box = b; }
         c.items.push(it);
+        show(c, topmost);
         publish(shared, c);
     }
 
