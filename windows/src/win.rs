@@ -209,6 +209,8 @@ unsafe extern "system" fn fill_max_cb(hwnd: HWND, _: LPARAM) -> i32 {
     let mut buf = [0u16; 256];
     GetClassNameW(hwnd, buf.as_mut_ptr(), 256);
     if !from_wide(&buf).eq_ignore_ascii_case("RedEagle.Monitor") { return 1; }
+    // 被窗口盒加框接管时，最大化只铺盒子，别把它拉到整块显示器
+    if crate::boxwin::is_framed(hwnd as i64) { return 1; }
     let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
     let mut mi: MONITORINFO = Default::default();
     mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;

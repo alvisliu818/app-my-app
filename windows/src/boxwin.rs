@@ -26,6 +26,10 @@ struct Wrapped {
     title: String,
     process: String,
     class: String,
+    /// 不 SetParent，改成加可缩放边框的顶层窗口（红蜘蛛接收窗口）
+    framed: bool,
+    /// 上一次对齐时盒子客户区的屏幕矩形；盒子一动就重新贴回去
+    frame_box: [i32; 4],
 }
 
 struct BoxCtx {
@@ -66,6 +70,16 @@ fn default_bounds() -> [i32; 4] {
         w = h * 16 / 9;
     }
     [wa.x + wa.w - w - 24, wa.y + (wa.h - h) / 2, w, h]
+}
+
+/// 把用户存下来的盒子位置夹回当前工作区，避免换分辨率后整块跑到屏幕外
+fn clamp_bounds(b: [i32; 4]) -> [i32; 4] {
+    let wa = win::primary_work_area();
+    let w = b[2].clamp(480, (wa.w - 40).max(480));
+    let h = b[3].clamp(320, (wa.h - 40).max(320));
+    let x = b[0].clamp(wa.x, (wa.x + wa.w - w).max(wa.x));
+    let y = b[1].clamp(wa.y, (wa.y + wa.h - h).max(wa.y));
+    [x, y, w, h]
 }
 
 /// 右键菜单：置顶开关 / 最大化 / 本轮放行（窗口任意位置右键都能唤出）
@@ -160,7 +174,10 @@ unsafe extern "system" fn box_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 let c = ctx();
                 let (w, h) = (low_word(lp) as i32, hi_word(lp) as i32);
                 if c.label != 0 { MoveWindow(c.label, 0, 0, w, h, 1); }
-                for it in &c.items { MoveWindow(it.hwnd as HWND, 0, 0, w, h, 1); }
+                for it in &c.items {
+                    // 加框窗口是顶层窗口，跟着盒子重排交给下一轮 apply_frame
+                    if !it.framed { MoveWindow(it.hwnd as HWND, 0, 0, w, h, 1); }
+                }
             }
             0
         }
@@ -218,7 +235,7 @@ fn ensure(shared: &SharedRef, topmost: bool, bounds: [i32; 4]) -> bool {
         };
         RegisterClassW(&wc);
 
-        let b = if bounds[2] > 200 && bounds[3] > 150 { bounds } else { default_bounds() };
+        let b = clamp_bounds(if bounds[2] > 200 && bounds[3] > 150 { bounds } else { default_bounds() });
         let title = wide("红蜘蛛窗口盒");
         let style = (WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN) as u32;
         let hwnd = CreateWindowExW(if topmost { 0x0000_0008 } else { 0 }, cls.as_ptr(), title.as_ptr(),
@@ -315,8 +332,14 @@ fn matches(c: &ScanCtx, process: &str, exe: &str) -> bool {
     false
 }
 
-/// 由应用自己按源分辨率绘制的窗口：外部改大小只会裁切，不会缩放
-pub(crate) fn unscalable_broadcast(cls: &str) -> bool {
+/// 该窗口是否正被「加框窗口化」接管（此时最大化应铺盒子，不是显示器）
+pub fn is_framed(hwnd: i64) -> bool {
+    if !has_ctx() { return false; }
+    ctx().items.iter().any(|w| w.framed && w.hwnd == hwnd)
+}
+
+/// 由应用自己按源分辨率绘制的窗口：不能 SetParent 塞盒子，改成加边框的顶层窗口
+pub(crate) fn needs_frame(cls: &str) -> bool {
     cls.eq_ignore_ascii_case("RedEagle.Monitor")
 }
 
@@ -328,9 +351,7 @@ unsafe extern "system" fn scan_cb(h: HWND, lp: LPARAM) -> i32 {
     let mut cls_buf = [0u16; 256];
     GetClassNameW(h, cls_buf.as_mut_ptr(), 256);
     let cls = from_wide(&cls_buf);
-    // 红蜘蛛的接收窗口按教师机源分辨率自绘：外部改大小只会裁切，不会缩放，
-    // 套进盒里就是黑边/丢画面。直接放行，让它保持自己的全屏窗口。
-    if unscalable_broadcast(&cls) { return 1; }
+    let frame_target = needs_frame(&cls);
 
     let mut pid: u32 = 0;
     GetWindowThreadProcessId(h, &mut pid);
@@ -339,21 +360,22 @@ unsafe extern "system" fn scan_cb(h: HWND, lp: LPARAM) -> i32 {
     let (process, exe) = win::process_path(pid);
     if process.is_empty() || !matches(c, &process, &exe) { return 1; }
 
-    // 无边框：有 CAPTION 且不是 POPUP 的当作普通窗口，不抢
+    // 无边框：有 CAPTION 且不是 POPUP 的当作普通窗口，不抢。
+    // 红蜘蛛接收窗口例外：它被加框后本来就有 CAPTION，仍要认出它。
     let style = GetWindowLongPtrW(h, GWL_STYLE);
-    if (style & WS_CAPTION) != 0 && (style & WS_POPUP) == 0 { return 1; }
+    if !frame_target && (style & WS_CAPTION) != 0 && (style & WS_POPUP) == 0 { return 1; }
 
     let mut rc: RECT = Default::default();
     if GetWindowRect(h, &mut rc) == 0 { return 1; }
     let (w, ht) = (rc.right - rc.left, rc.bottom - rc.top);
-    if w < 320 || ht < 240 { return 1; }
+    if !frame_target && (w < 320 || ht < 240) { return 1; }
 
     let mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
     let mut mi: MONITORINFO = Default::default();
     mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
     if GetMonitorInfoW(mon, &mut mi) == 0 { return 1; }
     let (mw, mh) = (mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top);
-    if (w as f64) < mw as f64 * 0.85 || (ht as f64) < mh as f64 * 0.85 { return 1; }
+    if !frame_target && ((w as f64) < mw as f64 * 0.85 || (ht as f64) < mh as f64 * 0.85) { return 1; }
 
     let n = GetWindowTextLengthW(h);
     let mut tb = vec![0u16; (n + 2) as usize];
@@ -375,10 +397,11 @@ fn scan(names: &str, dir: &str) -> Vec<Hit> {
 
 // ---------------- 套/还原 ----------------
 
-fn apply(c: &BoxCtx, h: i64) -> bool {
+fn apply(c: &BoxCtx, it: &Wrapped, topmost: bool) -> Option<[i32; 4]> {
+    if it.framed { return apply_frame(c, it, topmost); }
     unsafe {
-        let hw = h as HWND;
-        if IsWindow(hw) == 0 { return false; }
+        let hw = it.hwnd as HWND;
+        if IsWindow(hw) == 0 { return None; }
         let style = GetWindowLongPtrW(hw, GWL_STYLE);
         let ex = GetWindowLongPtrW(hw, GWL_EXSTYLE);
         // 不强行加 WS_VISIBLE：目标自己隐藏时要保持隐藏
@@ -406,13 +429,64 @@ fn apply(c: &BoxCtx, h: i64) -> bool {
         // 全屏窗口常顺手锁鼠标，这里解掉
         ClipCursor(std::ptr::null());
     }
-    true
+    None
+}
+
+/// 加框窗口化：不 SetParent，给窗口补标准边框，再摆进盒子客户区。
+/// 用户拖动/缩放后不强行拉回；只有最大化、铺满整屏、盒子移动或边框被应用改掉时才归位。
+fn apply_frame(c: &BoxCtx, it: &Wrapped, topmost: bool) -> Option<[i32; 4]> {
+    unsafe {
+        let hw = it.hwnd as HWND;
+        if IsWindow(hw) == 0 { return None; }
+
+        let style = GetWindowLongPtrW(hw, GWL_STYLE);
+        let had_frame = (style & WS_OVERLAPPEDWINDOW) == WS_OVERLAPPEDWINDOW;
+        if !had_frame {
+            let want = (style & !WS_POPUP) | WS_OVERLAPPEDWINDOW;
+            SetWindowLongPtrW(hw, GWL_STYLE, want);
+        }
+
+        let (w, ht) = client_size(c.hwnd);
+        let mut pt = POINT { x: 0, y: 0 };
+        ClientToScreen(c.hwnd, &mut pt);
+
+        let mut rc: RECT = Default::default();
+        GetWindowRect(hw, &mut rc);
+        let mut mi = MONITORINFO::default();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        let mon = MonitorFromWindow(hw, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(mon, &mut mi);
+        let mw = (mi.rcMonitor.right - mi.rcMonitor.left) as f64;
+        let mh = (mi.rcMonitor.bottom - mi.rcMonitor.top) as f64;
+        let full = (rc.right - rc.left) as f64 >= mw * 0.95
+            && (rc.bottom - rc.top) as f64 >= mh * 0.95;
+        let zoomed = IsZoomed(hw) != 0;
+        let box_rect = [pt.x, pt.y, w, ht];
+        let box_moved = it.frame_box != box_rect;
+
+        if !had_frame || zoomed || full || box_moved {
+            let after = if topmost { HWND_TOPMOST } else { HWND_TOP };
+            SetWindowPos(hw, after, box_rect[0], box_rect[1], box_rect[2], box_rect[3],
+                SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+            RedrawWindow(hw, std::ptr::null(), 0, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+        }
+        ClipCursor(std::ptr::null());
+        Some(box_rect)
+    }
 }
 
 fn detach(c: &mut BoxCtx, it: &Wrapped) {
     unsafe {
         let hw = it.hwnd as HWND;
         if IsWindow(hw) == 0 { return; }
+        if it.framed {
+            SetWindowLongPtrW(hw, GWL_STYLE, it.style);
+            SetWindowLongPtrW(hw, GWL_EXSTYLE, it.ex);
+            SetWindowPos(hw, HWND_NOTOPMOST, it.rect[0], it.rect[1], it.rect[2], it.rect[3],
+                SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            log(c, &format!("放行加框窗口 hwnd={} {}", it.hwnd, it.title.chars().take(24).collect::<String>()));
+            return;
+        }
         SetParent(hw, it.owner);
         SetWindowLongPtrW(hw, GWL_STYLE, it.style);
         SetWindowLongPtrW(hw, GWL_EXSTYLE, it.ex);
@@ -509,7 +583,7 @@ pub fn tick(shared: &SharedRef) {
         let hw = hit.hwnd as HWND;
         let mut rc: RECT = Default::default();
         unsafe { GetWindowRect(hw, &mut rc) };
-        let it = Wrapped {
+        let mut it = Wrapped {
             hwnd: hit.hwnd,
             style: unsafe { GetWindowLongPtrW(hw, GWL_STYLE) },
             ex: unsafe { GetWindowLongPtrW(hw, GWL_EXSTYLE) },
@@ -518,17 +592,26 @@ pub fn tick(shared: &SharedRef) {
             title: hit.title.clone(),
             process: hit.process.clone(),
             class: hit.class.clone(),
+            framed: needs_frame(&hit.class),
+            frame_box: [0, 0, 0, 0],
         };
-        c.items.push(it);
         log(c, &format!("捕获 hwnd={} class={} {}x{} {}", hit.hwnd, hit.class,
             rc.right - rc.left, rc.bottom - rc.top, hit.title.chars().take(24).collect::<String>()));
         show(c, topmost);
-        apply(c, hit.hwnd);
+        if let Some(b) = apply(c, &it, topmost) { it.frame_box = b; }
+        c.items.push(it);
         publish(shared, c);
     }
 
     if !c.items.is_empty() {
-        for w in c.items.clone() { apply(c, w.hwnd); }
+        let items = c.items.clone();
+        for w in items {
+            if let Some(b) = apply(c, &w, topmost) {
+                if let Some(it) = c.items.iter_mut().find(|x| x.hwnd == w.hwnd) {
+                    it.frame_box = b;
+                }
+            }
+        }
         show(c, topmost);
     } else {
         hide(shared, c);
@@ -597,10 +680,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn redspider_monitor_is_not_boxable() {
-        assert!(unscalable_broadcast("RedEagle.Monitor"));
-        assert!(unscalable_broadcast("redeagle.monitor"));
-        assert!(!unscalable_broadcast("RedEagle.MonitorPaint"));
-        assert!(!unscalable_broadcast("Chrome_WidgetWin_1"));
+    fn redspider_monitor_is_framed() {
+        assert!(needs_frame("RedEagle.Monitor"));
+        assert!(needs_frame("redeagle.monitor"));
+        assert!(!needs_frame("RedEagle.MonitorPaint"));
+        assert!(!needs_frame("Chrome_WidgetWin_1"));
     }
 }
