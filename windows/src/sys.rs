@@ -129,10 +129,10 @@ fn refresh() {
     let c = ctx();
     let st = c.shared.lock().unwrap().store.settings.clone();
     unsafe {
-        if st.snap_enabled && c.hook == 0 {
+        if (st.snap_enabled || st.box_enabled) && c.hook == 0 {
             c.hook = SetWindowsHookExW(WH_MOUSE_LL, mouse_hook, 0, 0);
             if c.hook == 0 { log_line(&c.shared.lock().unwrap().base, "鼠标钩子安装失败"); }
-        } else if !st.snap_enabled && c.hook != 0 {
+        } else if !st.snap_enabled && !st.box_enabled && c.hook != 0 {
             UnhookWindowsHookEx(c.hook);
             c.hook = 0;
         }
@@ -316,10 +316,11 @@ fn handle_hotkey(id: i32) {
 fn handle_tray(mouse: u32) {
     let c = ctx();
     if mouse == WM_LBUTTONDBLCLK { show_main(&c.app); return; }
-    let (layouts, autostart, guard, box_on, input_guard, base) = {
+    let (layouts, autostart, guard, box_on, box_top, input_guard, base) = {
         let s = c.shared.lock().unwrap();
         (s.store.layouts.clone(), autostart_get(), s.guard_on,
-         s.store.settings.box_enabled, s.store.settings.input_guard, s.base.clone())
+         s.store.settings.box_enabled, s.store.settings.box_topmost,
+         s.store.settings.input_guard, s.base.clone())
     };
     unsafe {
         let menu = CreatePopupMenu();
@@ -346,6 +347,7 @@ fn handle_tray(mouse: u32) {
         add("快捷键设置 / 检测占用…".into(), ID_HOTKEYS, false);
         add("保持状态".into(), ID_GUARD, guard);
         add("红蜘蛛窗口盒".into(), ID_BOX, box_on);
+        add("窗口盒置顶".into(), ID_BOX_TOPMOST, box_top);
         add("键鼠守卫（拆红蜘蛛的键鼠钩子）".into(), ID_INPUT_GUARD, input_guard);
         add("开机自启".into(), ID_AUTOSTART, autostart);
         add("打开日志".into(), ID_LOG, false);
@@ -374,6 +376,7 @@ fn handle_tray(mouse: u32) {
             ID_INFO => { let t = engine::window_info(None, &shared); shared.lock().unwrap().log(&t.replace('\n', " | ")); }
             ID_GUARD => { let mut s = shared.lock().unwrap(); s.guard_on = !s.guard_on; }
             ID_BOX => toggle_box(&shared),
+            ID_BOX_TOPMOST => { crate::boxwin::flip_topmost(&shared); }
             ID_INPUT_GUARD => toggle_input_guard(&shared),
             ID_AUTOSTART => {
                 let v = !autostart_get();
@@ -401,7 +404,13 @@ unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
     if code == HC_ACTION && has_ctx() {
         let c = ctx();
         let ms = &*(lp as *const MSLLHOOKSTRUCT);
-        if wp == WM_LBUTTONDOWN as usize {
+        if wp == WM_RBUTTONDOWN as usize || wp == WM_RBUTTONUP as usize {
+            // 窗口盒上的右键：吞掉（连里面的红蜘蛛也别想弹自己的菜单），改弹我们的
+            if crate::boxwin::hit_menu(ms.pt) {
+                if wp == WM_RBUTTONDOWN as usize { crate::boxwin::request_menu(); }
+                return 1;
+            }
+        } else if wp == WM_LBUTTONDOWN as usize {
             let h = GetAncestor(WindowFromPoint(ms.pt), GA_ROOT) as i64;
             if h != 0 && IsWindow(h as HWND) != 0 {
                 let mut pid: u32 = 0;

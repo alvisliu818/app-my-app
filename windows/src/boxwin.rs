@@ -35,11 +35,14 @@ struct BoxCtx {
     paused: bool,
     base: PathBuf,
     title: String,
+    shared: SharedRef,
 }
 
 static BOX_PTR: AtomicIsize = AtomicIsize::new(0);
 /// 用户点了窗口的关闭按钮：本轮暂停（放行），托盘再点一次恢复
 static PAUSE_REQ: AtomicBool = AtomicBool::new(false);
+/// 菜单是否正开着（低层钩子会一直送右键进来，别叠菜单）
+static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 
 fn has_ctx() -> bool { BOX_PTR.load(Ordering::Relaxed) != 0 }
 fn ctx() -> &'static mut BoxCtx { unsafe { &mut *(BOX_PTR.load(Ordering::Relaxed) as *mut BoxCtx) } }
@@ -65,6 +68,91 @@ fn default_bounds() -> [i32; 4] {
     [wa.x + wa.w - w - 24, wa.y + (wa.h - h) / 2, w, h]
 }
 
+/// 右键菜单：置顶开关 / 最大化 / 本轮放行（窗口任意位置右键都能唤出）
+fn box_menu(c: &mut BoxCtx) {
+    if MENU_OPEN.swap(true, Ordering::SeqCst) { return; }
+    unsafe {
+        let menu = CreatePopupMenu();
+        let topmost = c.shared.lock().unwrap().store.settings.box_topmost;
+        let zoomed = IsZoomed(c.hwnd) != 0;
+        let item = wide("窗口置顶");
+        let maxi = wide(if zoomed { "还原大小" } else { "最大化" });
+        let release = wide("放行（本轮隐藏窗口盒）");
+        let flags = MF_STRING | if topmost { MF_CHECKED } else { MF_UNCHECKED };
+        AppendMenuW(menu, flags, ID_BOX_TOPMOST as usize, item.as_ptr());
+        AppendMenuW(menu, MF_STRING, ID_BOX_MAX as usize, maxi.as_ptr());
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        AppendMenuW(menu, MF_STRING, ID_BOX_RELEASE as usize, release.as_ptr());
+        let mut pt: POINT = Default::default();
+        GetCursorPos(&mut pt);
+        SetForegroundWindow(c.hwnd);
+        // 不用 TPM_RETURNCMD：选中项由系统发 WM_COMMAND 回来，和普通菜单一致
+        TrackPopupMenuEx(menu, TPM_RIGHTBUTTON, pt.x, pt.y, c.hwnd, std::ptr::null_mut());
+        PostMessageW(c.hwnd, WM_NULL, 0, 0);
+        DestroyMenu(menu);
+    }
+    MENU_OPEN.store(false, Ordering::SeqCst);
+}
+
+/// 盒窗口菜单命令（WM_COMMAND 的 low word 就是菜单 id）
+fn box_command(id: u32) {
+    if !has_ctx() { return; }
+    match id {
+        ID_BOX_TOPMOST => { let c = ctx(); flip_topmost(&c.shared); }
+        ID_BOX_MAX => {
+            let c = ctx();
+            let (cmd, what) = if unsafe { IsZoomed(c.hwnd) } != 0 { (SW_RESTORE, "还原大小") } else { (SW_SHOWMAXIMIZED, "最大化") };
+            unsafe { ShowWindow(c.hwnd, cmd); }
+            log(c, what);
+        }
+        ID_BOX_RELEASE => {
+            PAUSE_REQ.store(true, Ordering::SeqCst);
+            unsafe { ShowWindow(ctx().hwnd, SW_HIDE); }
+        }
+        _ => {}
+    }
+}
+
+/// 低层鼠标钩子用：这个屏幕坐标是否落在「该弹菜单」的盒窗口上
+pub fn hit_menu(pt: POINT) -> bool {
+    if !has_ctx() { return false; }
+    unsafe {
+        let c = ctx();
+        if c.paused || IsWindowVisible(c.hwnd) == 0 { return false; }
+        let mut rc: RECT = Default::default();
+        if GetWindowRect(c.hwnd, &mut rc) == 0 { return false; }
+        if !(pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom) { return false; }
+        // 别把「盖在盒子上面的别的窗口」上的右键也吞了：光标下必须真的是盒子（或它的子窗口）
+        GetAncestor(WindowFromPoint(pt), GA_ROOT) == c.hwnd
+    }
+}
+
+/// 低层鼠标钩子用：让盒窗口在它自己的线程上弹菜单
+pub fn request_menu() {
+    if !has_ctx() { return; }
+    unsafe { PostMessageW(ctx().hwnd, WM_BOX_MENU, 0, 0); }
+}
+
+/// 切换盒窗口置顶（右键菜单 / 托盘共用）；返回切换后的值
+pub fn flip_topmost(shared: &SharedRef) -> bool {
+    let v = {
+        let mut s = shared.lock().unwrap();
+        let v = !s.store.settings.box_topmost;
+        s.store.settings.box_topmost = v;
+        s.persist();
+        v
+    };
+    if has_ctx() {
+        let c = ctx();
+        unsafe {
+            let after = if v { HWND_TOPMOST } else { HWND_NOTOPMOST };
+            SetWindowPos(c.hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        log(c, if v { "置顶" } else { "取消置顶（会被其它窗口盖住）" });
+    }
+    v
+}
+
 unsafe extern "system" fn box_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_SIZE => {
@@ -80,6 +168,29 @@ unsafe extern "system" fn box_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             // 关闭 = 本轮暂停：先隐藏，交由 tick 放行所有已捕获窗口
             PAUSE_REQ.store(true, Ordering::SeqCst);
             unsafe { ShowWindow(hwnd, SW_HIDE); }
+            0
+        }
+        // 低层鼠标钩子拦到盒窗口上的右键
+        WM_BOX_MENU => {
+            if has_ctx() { box_menu(ctx()); }
+            0
+        }
+        // 标题栏右键：拦下系统菜单，改弹自己的
+        WM_NCRBUTTONUP => {
+            if has_ctx() && wp as i32 == HTCAPTION {
+                box_menu(ctx());
+                return 0;
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+        // 客户区（空白时是提示文字那块）右键
+        WM_CONTEXTMENU | WM_RBUTTONUP => {
+            if has_ctx() { box_menu(ctx()); }
+            0
+        }
+        // 菜单选中项：系统按菜单 id 发 WM_COMMAND 过来
+        WM_COMMAND => {
+            box_command((wp & 0xFFFF) as u32);
             0
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
@@ -123,7 +234,10 @@ fn ensure(shared: &SharedRef, topmost: bool, bounds: [i32; 4]) -> bool {
             0, 0, b[2], b[3], hwnd, 0, inst, 0);
 
         let base = shared.lock().unwrap().base.clone();
-        let boxed = Box::new(BoxCtx { hwnd, label, items: Vec::new(), paused: false, base, title: String::new() });
+        let boxed = Box::new(BoxCtx {
+            hwnd, label, items: Vec::new(), paused: false, base, title: String::new(),
+            shared: shared.clone(),
+        });
         BOX_PTR.store(Box::into_raw(boxed) as isize, Ordering::SeqCst);
     }
     shared.lock().unwrap().log("窗口盒已创建");
@@ -135,6 +249,7 @@ fn save_bounds(shared: &SharedRef) {
     let h = ctx().hwnd;
     unsafe {
         if IsWindow(h) == 0 { return; }
+        if IsZoomed(h) != 0 { return; } // 最大化时不保存，否则下次开盒就是整屏
         let mut rc: RECT = Default::default();
         GetWindowRect(h, &mut rc);
         if rc.right - rc.left < 200 || rc.bottom - rc.top < 150 { return; }
@@ -150,7 +265,12 @@ fn save_bounds(shared: &SharedRef) {
 fn show(c: &BoxCtx, topmost: bool) {
     unsafe {
         if IsWindow(c.hwnd) == 0 { return; }
-        ShowWindow(c.hwnd, SW_SHOWNOACTIVATE);
+        // 只有真的隐藏时才 ShowWindow：SW_SHOWNOACTIVATE 会把最大化的窗口还原成普通大小，
+        // 每 120ms 调一次就成了「点了放大闪一下又缩回去」
+        if IsWindowVisible(c.hwnd) == 0 {
+            let cmd = if IsZoomed(c.hwnd) != 0 { SW_SHOWMAXIMIZED } else { SW_SHOWNOACTIVATE };
+            ShowWindow(c.hwnd, cmd);
+        }
         let after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
         SetWindowPos(c.hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }

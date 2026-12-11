@@ -188,6 +188,7 @@ pub const RDW_UPDATENOW: u32 = 0x0100;
 
 pub const SW_HIDE: i32 = 0;
 pub const SW_SHOWNORMAL: i32 = 1;
+pub const SW_SHOWMAXIMIZED: i32 = 3;
 pub const SW_SHOWNOACTIVATE: i32 = 4;
 pub const SW_SHOW: i32 = 5;
 pub const SW_RESTORE: i32 = 9;
@@ -207,8 +208,12 @@ pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_LBUTTONDOWN: u32 = 0x0201;
 pub const WM_LBUTTONUP: u32 = 0x0202;
 pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
+pub const WM_RBUTTONDOWN: u32 = 0x0204;
 pub const WM_RBUTTONUP: u32 = 0x0205;
 pub const WM_MOUSEMOVE: u32 = 0x0200;
+pub const WM_CONTEXTMENU: u32 = 0x007B;
+pub const WM_NCRBUTTONUP: u32 = 0x00A5;
+pub const HTCAPTION: i32 = 2;
 
 pub const MOD_ALT: u32 = 0x0001;
 pub const MOD_CONTROL: u32 = 0x0002;
@@ -227,6 +232,7 @@ pub const WM_REFRESH: u32 = WM_APP + 2;
 pub const WM_DETECT: u32 = WM_APP + 3;
 pub const WM_BOX_OPEN: u32 = WM_APP + 4;
 pub const WM_BOX_RELEASE: u32 = WM_APP + 5;
+pub const WM_BOX_MENU: u32 = WM_APP + 6;
 pub const TIMER_GUARD: usize = 1;
 pub const TIMER_BOX: usize = 2;
 pub const TIMER_INPUT: usize = 3;
@@ -304,6 +310,10 @@ pub const ID_LOG: u32 = 408;
 pub const ID_HOTKEYS: u32 = 409;
 pub const ID_BOX: u32 = 410;
 pub const ID_INPUT_GUARD: u32 = 411;
+/// 盒窗口右键菜单：置顶开关 / 本轮放行
+pub const ID_BOX_TOPMOST: u32 = 412;
+pub const ID_BOX_RELEASE: u32 = 413;
+pub const ID_BOX_MAX: u32 = 414;
 pub const ID_QUIT: u32 = 999;
 
 pub const HOT_LAYOUT_BASE: i32 = 100; // Win+Alt+Shift+1..9
