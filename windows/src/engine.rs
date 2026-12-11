@@ -26,6 +26,9 @@ pub struct Shared {
     pub detect_seq: u64,
     pub detect_result: Option<(u64, crate::hotkeys::DetectReport)>,
     pub last_detect: Option<crate::hotkeys::DetectReport>,
+    /// 窗口盒当前捕获的窗口（由系统线程每轮写入，Tauri 线程只读）
+    pub box_items: Vec<BoxItemDto>,
+    pub box_paused: bool,
 }
 
 impl Shared {
@@ -35,6 +38,7 @@ impl Shared {
             active_layout: None, sys_hwnd: 0, app: None,
             hotkey_effective: HashMap::new(), detect_seq: 0,
             detect_result: None, last_detect: None,
+            box_items: Vec::new(), box_paused: false,
         }
     }
     pub fn emit(&self, event: &str, text: String) {
@@ -60,6 +64,7 @@ pub fn ui_state(shared: &SharedRef) -> UiState {
         autostart: autostart_get(),
         hotkey_actions: crate::hotkeys::actions_state(&s.store.settings, &s.hotkey_effective),
         auto_detect: std::env::var_os("WINLAYOUT_AUTO_DETECT").is_some(),
+        box_info: crate::boxwin::info(&s),
     }
 }
 

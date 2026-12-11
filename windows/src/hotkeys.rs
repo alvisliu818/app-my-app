@@ -41,6 +41,7 @@ pub const ACTIONS: &[Action] = &[
     Action { id: "window_info", label: "窗口信息", default_key: "Win+Alt+I" },
     Action { id: "save_current", label: "保存当前布局", default_key: "Win+Alt+S" },
     Action { id: "restore_original", label: "还原原状", default_key: "Win+Alt+R" },
+    Action { id: "toggle_box", label: "红蜘蛛窗口盒开关", default_key: "Win+Alt+B" },
 ];
 
 pub fn action_by_id(id: &str) -> Option<&'static Action> {

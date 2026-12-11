@@ -18,6 +18,7 @@ struct SysCtx {
     registered: Vec<i32>,
     drag: Option<(i64, [i32; 4], POINT)>,
     drag_moved: bool,
+    box_timer: bool,
 }
 
 static SYS_PTR: AtomicIsize = AtomicIsize::new(0);
@@ -56,7 +57,7 @@ fn run(shared: SharedRef, app: AppHandle) {
         }
         let boxed = Box::new(SysCtx {
             shared: shared.clone(), app: app.clone(), hwnd, hook: 0,
-            registered: Vec::new(), drag: None, drag_moved: false,
+            registered: Vec::new(), drag: None, drag_moved: false, box_timer: false,
         });
         SYS_PTR.store(Box::into_raw(boxed) as isize, Ordering::SeqCst);
         {
@@ -137,6 +138,12 @@ fn refresh() {
         }
         KillTimer(c.hwnd, TIMER_GUARD);
         SetTimer(c.hwnd, TIMER_GUARD, st.guard_ms.max(100), 0);
+        // 窗口盒：120ms 一轮（比守护快，全屏一出现就套住）
+        KillTimer(c.hwnd, TIMER_BOX);
+        if st.box_enabled { SetTimer(c.hwnd, TIMER_BOX, 120, 0); }
+        // 关着 -> 打开的瞬间解除「本轮放行」，否则重新打开也不会再套
+        if st.box_enabled && !c.box_timer { crate::boxwin::resume(); }
+        c.box_timer = st.box_enabled;
     }
     register_from_settings(&mut *c);
 }
@@ -181,6 +188,8 @@ fn cleanup() {
     unsafe {
         if c.hook != 0 { UnhookWindowsHookEx(c.hook); c.hook = 0; }
         KillTimer(c.hwnd, TIMER_GUARD);
+        KillTimer(c.hwnd, TIMER_BOX);
+        crate::boxwin::shutdown(&c.shared);
         unregister_all(&mut *c);
         let mut nid: NOTIFYICONDATAW = Default::default();
         nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
@@ -198,7 +207,12 @@ unsafe extern "system" fn sys_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             let mouse = low_word(lp) as u32;
             if mouse == WM_RBUTTONUP || mouse == WM_LBUTTONDBLCLK { handle_tray(mouse); }
         }
-        WM_TIMER => engine::guard_tick(&ctx().shared),
+        WM_TIMER => {
+            if wp == TIMER_BOX { crate::boxwin::tick(&ctx().shared); }
+            else { engine::guard_tick(&ctx().shared); }
+        }
+        WM_BOX_OPEN => crate::boxwin::open(&ctx().shared),
+        WM_BOX_RELEASE => crate::boxwin::release_all(&ctx().shared),
         WM_REFRESH => refresh(),
         WM_DETECT => run_detection(wp as u64),
         WM_DESTROY => PostQuitMessage(0),
@@ -212,6 +226,17 @@ fn show_main(app: &AppHandle) {
         let _ = w.show();
         let _ = w.set_focus();
     }
+}
+
+/// 窗口盒总开关（托盘 / 热键 / 命令共用）
+fn toggle_box(shared: &SharedRef) {
+    let mut s = shared.lock().unwrap();
+    s.store.settings.box_enabled = !s.store.settings.box_enabled;
+    let v = s.store.settings.box_enabled;
+    s.persist();
+    s.notify_sys();
+    s.log(if v { "窗口盒：开（红蜘蛛一全屏就套住）" } else { "窗口盒：关（放行全屏）" });
+    // 由 refresh() 在「关 -> 开」时解除暂停（box_timer 边沿检测）
 }
 
 fn quick_capture(shared: &SharedRef) {
@@ -261,6 +286,7 @@ fn handle_hotkey(id: i32) {
                 }
                 "window_info" => note = Some(engine::window_info(None, &shared)),
                 "save_current" => { quick_capture(&shared); note = Some("已保存当前布局".into()); }
+                "toggle_box" => { toggle_box(&shared); note = Some("红蜘蛛窗口盒：已切换".into()); }
                 _ => {}
             }
         }
@@ -274,9 +300,10 @@ fn handle_hotkey(id: i32) {
 fn handle_tray(mouse: u32) {
     let c = ctx();
     if mouse == WM_LBUTTONDBLCLK { show_main(&c.app); return; }
-    let (layouts, autostart, guard, base) = {
+    let (layouts, autostart, guard, box_on, base) = {
         let s = c.shared.lock().unwrap();
-        (s.store.layouts.clone(), autostart_get(), s.guard_on, s.base.clone())
+        (s.store.layouts.clone(), autostart_get(), s.guard_on,
+         s.store.settings.box_enabled, s.base.clone())
     };
     unsafe {
         let menu = CreatePopupMenu();
@@ -302,6 +329,7 @@ fn handle_tray(mouse: u32) {
         add("窗口信息".into(), ID_INFO, false);
         add("快捷键设置 / 检测占用…".into(), ID_HOTKEYS, false);
         add("保持状态".into(), ID_GUARD, guard);
+        add("红蜘蛛窗口盒".into(), ID_BOX, box_on);
         add("开机自启".into(), ID_AUTOSTART, autostart);
         add("打开日志".into(), ID_LOG, false);
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
@@ -328,6 +356,7 @@ fn handle_tray(mouse: u32) {
             ID_RESTORE => { let _ = engine::restore_original(&shared, None); }
             ID_INFO => { let t = engine::window_info(None, &shared); shared.lock().unwrap().log(&t.replace('\n', " | ")); }
             ID_GUARD => { let mut s = shared.lock().unwrap(); s.guard_on = !s.guard_on; }
+            ID_BOX => toggle_box(&shared),
             ID_AUTOSTART => {
                 let v = !autostart_get();
                 autostart_set(v);

@@ -23,14 +23,34 @@ pub struct Settings {
     /// 动作 id -> 组合键字符串；显式存空串表示该动作「留空/禁用」，未存则用默认
     #[serde(default)]
     pub hotkeys: HashMap<String, String>,
+    /// 红蜘蛛窗口盒：把目标进程的「全屏窗口」SetParent 进一个普通窗口，让它霸不了屏
+    #[serde(default = "default_true")]
+    pub box_enabled: bool,
+    /// 目标进程名，逗号分隔（不带 .exe 也行）
+    #[serde(default = "default_box_targets")]
+    pub box_targets: String,
+    /// 目标安装目录，非空时该目录下的进程都会被认（改名/多进程更稳）
+    #[serde(default)]
+    pub box_dir: String,
+    /// 盒窗口是否置顶
+    #[serde(default = "default_true")]
+    pub box_topmost: bool,
+    /// 盒窗口上次的位置尺寸 [x, y, w, h]；全 0 表示用默认（右下角 62%）
+    #[serde(default)]
+    pub box_bounds: [i32; 4],
 }
 fn default_true() -> bool { true }
+fn default_box_targets() -> String {
+    "REDAgent.exe,RedEagle.Monitor,repview.exe,edpaper.exe,PerformanceCheck.exe".into()
+}
 impl Default for Settings {
     fn default() -> Self {
         Self {
             snap_enabled: true, snap_px: 12, guard_enabled: true, guard_ms: 300,
             wait_ms: 9000, fix_style: true, launch_if_missing: true, auto_start: false,
             hotkeys_enabled: true, hotkeys: HashMap::new(),
+            box_enabled: true, box_targets: default_box_targets(), box_dir: String::new(),
+            box_topmost: true, box_bounds: [0, 0, 0, 0],
         }
     }
 }
@@ -126,6 +146,29 @@ pub struct UiState {
     pub hotkey_actions: Vec<HotkeyActionDto>,
     /// 诊断开关：设置环境变量 WINLAYOUT_AUTO_DETECT=1 时，前端启动后自动跑一次占用检测
     pub auto_detect: bool,
+    /// 红蜘蛛窗口盒的当前状态（捕获了哪些窗口）
+    pub box_info: BoxInfoDto,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BoxInfoDto {
+    pub enabled: bool,
+    pub paused: bool,
+    pub topmost: bool,
+    pub targets: String,
+    pub dir: String,
+    /// 已包住的窗口
+    pub items: Vec<BoxItemDto>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct BoxItemDto {
+    pub hwnd: i64,
+    pub title: String,
+    pub process: String,
+    pub class: String,
+    /// 目标窗口自己是否可见（红蜘蛛停播时常常只是隐藏）
+    pub visible: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

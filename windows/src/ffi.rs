@@ -112,21 +112,43 @@ pub const WS_POPUP: isize = 0x8000_0000u32 as isize;
 pub const WS_OVERLAPPEDWINDOW: isize = 0x00CF_0000;
 pub const WS_THICKFRAME: isize = 0x0004_0000;
 pub const WS_CAPTION: isize = 0x00C0_0000;
+pub const WS_CHILD: isize = 0x4000_0000;
+pub const WS_VISIBLE: isize = 0x1000_0000;
+pub const WS_CLIPSIBLINGS: isize = 0x0400_0000;
+pub const WS_CLIPCHILDREN: isize = 0x0200_0000;
+pub const WS_SYSMENU: isize = 0x0008_0000;
+pub const WS_MINIMIZEBOX: isize = 0x0002_0000;
+pub const WS_MAXIMIZEBOX: isize = 0x0001_0000;
+pub const WS_DISABLED: isize = 0x0800_0000;
 pub const WS_EX_TOPMOST: isize = 0x8;
 pub const WS_EX_TOOLWINDOW: isize = 0x80;
 pub const WS_EX_LAYERED: isize = 0x0008_0000;
 pub const WS_EX_TRANSPARENT: isize = 0x20;
+pub const WS_EX_APPWINDOW: isize = 0x0004_0000;
+pub const WS_EX_WINDOWEDGE: isize = 0x0000_0100;
+pub const WS_EX_DLGMODALFRAME: isize = 0x0000_0001;
+pub const WS_EX_MDICHILD: isize = 0x0000_0040;
 
 pub const SWP_NOSIZE: u32 = 0x0001;
 pub const SWP_NOMOVE: u32 = 0x0002;
 pub const SWP_NOZORDER: u32 = 0x0004;
 pub const SWP_NOACTIVATE: u32 = 0x0010;
 pub const SWP_FRAMECHANGED: u32 = 0x0020;
+pub const SWP_SHOWWINDOW: u32 = 0x0040;
+
+pub const RDW_INVALIDATE: u32 = 0x0001;
+pub const RDW_ALLCHILDREN: u32 = 0x0080;
+pub const RDW_UPDATENOW: u32 = 0x0100;
 
 pub const SW_HIDE: i32 = 0;
 pub const SW_SHOWNORMAL: i32 = 1;
+pub const SW_SHOWNOACTIVATE: i32 = 4;
 pub const SW_SHOW: i32 = 5;
 pub const SW_RESTORE: i32 = 9;
+
+pub const SS_CENTER: u32 = 0x0001;
+pub const COLOR_WINDOW: isize = 5;
+pub const WM_SIZE: u32 = 0x0005;
 
 pub const WM_APP: u32 = 0x8000;
 pub const WM_NULL: u32 = 0;
@@ -157,7 +179,12 @@ pub const WH_MOUSE_LL: i32 = 14;
 pub const HC_ACTION: i32 = 0;
 pub const WM_REFRESH: u32 = WM_APP + 2;
 pub const WM_DETECT: u32 = WM_APP + 3;
+pub const WM_BOX_OPEN: u32 = WM_APP + 4;
+pub const WM_BOX_RELEASE: u32 = WM_APP + 5;
 pub const TIMER_GUARD: usize = 1;
+pub const TIMER_BOX: usize = 2;
+/// 窗口盒窗口类名（也是托盘/日志里出现的名字）
+pub const BOX_CLASS: &str = "WinLayoutBox";
 pub const WM_GETHOTKEY: u32 = 0x0033;
 pub const SMTO_ABORTIFHUNG: u32 = 0x0002;
 pub const SMTO_BLOCK: u32 = 0x0001;
@@ -219,6 +246,7 @@ pub const ID_AUTOSTART: u32 = 406;
 pub const ID_GUARD: u32 = 407;
 pub const ID_LOG: u32 = 408;
 pub const ID_HOTKEYS: u32 = 409;
+pub const ID_BOX: u32 = 410;
 pub const ID_QUIT: u32 = 999;
 
 pub const HOT_LAYOUT_BASE: i32 = 100; // Win+Alt+Shift+1..9
@@ -280,6 +308,12 @@ extern "system" {
     pub fn GetWindowRect(hwnd: HWND, lpRect: *mut RECT) -> i32;
     pub fn GetWindowLongPtrW(hwnd: HWND, nIndex: i32) -> isize;
     pub fn SetWindowLongPtrW(hwnd: HWND, nIndex: i32, dwNewLong: isize) -> isize;
+    pub fn SetParent(hwndChild: HWND, hwndNewParent: HWND) -> HWND;
+    pub fn GetParent(hwnd: HWND) -> HWND;
+    pub fn GetClientRect(hwnd: HWND, lpRect: *mut RECT) -> i32;
+    pub fn ClientToScreen(hwnd: HWND, lpPoint: *mut POINT) -> i32;
+    pub fn RedrawWindow(hwnd: HWND, lprcUpdate: *const RECT, hrgnUpdate: isize, flags: u32) -> i32;
+    pub fn SetWindowTextW(hwnd: HWND, lpString: *const u16) -> i32;
     pub fn SetWindowPos(hwnd: HWND, hWndInsertAfter: HWND, x: i32, y: i32, cx: i32, cy: i32, uFlags: u32) -> i32;
     pub fn MoveWindow(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, repaint: i32) -> i32;
     pub fn MonitorFromWindow(hwnd: HWND, dwFlags: u32) -> isize;

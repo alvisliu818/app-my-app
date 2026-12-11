@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod boxwin;
 mod commands;
 mod engine;
 mod ffi;
@@ -19,7 +20,14 @@ fn main() {
     let store = load_store(&base);
     let shared: SharedRef = Arc::new(Mutex::new(Shared::new(base.clone(), store)));
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // --box：开启红蜘蛛窗口盒后直接进 GUI（盒子平时隐藏，全屏一出现才弹出）
+    if args.iter().any(|a| a == "--box") {
+        args.retain(|a| a != "--box");
+        let mut s = shared.lock().unwrap();
+        s.store.settings.box_enabled = true;
+        s.persist();
+    }
     if !args.is_empty() {
         unsafe { ffi::AttachConsole(0xFFFF_FFFF); } // ATTACH_PARENT_PROCESS，便于命令行看到输出
         let out = cli(&args, &shared, &base);
@@ -66,6 +74,8 @@ fn main() {
             commands::frontend_log,
             commands::detect_hotkeys,
             commands::probe_stop_process,
+            commands::set_box,
+            commands::box_action,
             commands::quit,
         ])
         .run(tauri::generate_context!())

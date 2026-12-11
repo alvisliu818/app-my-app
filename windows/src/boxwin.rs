@@ -1,0 +1,457 @@
+//! 红蜘蛛窗口盒：把「霸屏」程序的全屏窗口 SetParent 进一个普通窗口，让它霸不了屏。
+//!
+//! 思路与独立的小工具一致，只是搬进了本程序：
+//!  1. 每 120ms 扫一遍目标进程（默认 REDAgent.exe 等，也可按安装目录认）；
+//!  2. 认出「顶层 + 可见 + 无边框（WS_POPUP / 无 WS_CAPTION）+ 覆盖整块显示器 ≥85%」的窗口；
+//!  3. 去掉 POPUP/CAPTION/THICKFRAME/TOPMOST，加 WS_CHILD，SetParent 到本模块创建的普通窗口；
+//!  4. 子窗口在物理上不可能越出宿主客户区，所以它再怎么「全屏」也只能待在框里；
+//!  5. 每轮重新校验：被重建、样式被改回、父窗口被摘掉、位置被摆回全屏，都会重新套上。
+//!
+//! 注意：不能强行加 WS_VISIBLE——红蜘蛛停播时常常只是把窗口隐藏，强行加会被它弹回来。
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+
+use crate::engine::{Shared, SharedRef};
+use crate::ffi::*;
+use crate::model::*;
+use crate::win;
+
+#[derive(Clone)]
+struct Wrapped {
+    hwnd: i64,
+    style: isize,
+    ex: isize,
+    rect: [i32; 4],
+    owner: HWND,
+    title: String,
+    process: String,
+    class: String,
+}
+
+struct BoxCtx {
+    hwnd: HWND,
+    label: HWND,
+    items: Vec<Wrapped>,
+    paused: bool,
+    base: PathBuf,
+    title: String,
+}
+
+static BOX_PTR: AtomicIsize = AtomicIsize::new(0);
+/// 用户点了窗口的关闭按钮：本轮暂停（放行），托盘再点一次恢复
+static PAUSE_REQ: AtomicBool = AtomicBool::new(false);
+
+fn has_ctx() -> bool { BOX_PTR.load(Ordering::Relaxed) != 0 }
+fn ctx() -> &'static mut BoxCtx { unsafe { &mut *(BOX_PTR.load(Ordering::Relaxed) as *mut BoxCtx) } }
+
+fn log(c: &BoxCtx, msg: &str) { log_line(&c.base, &format!("[box] {}", msg)); }
+
+// ---------------- 窗口创建 ----------------
+
+fn client_size(h: HWND) -> (i32, i32) {
+    let mut rc: RECT = Default::default();
+    unsafe { GetClientRect(h, &mut rc) };
+    ((rc.right - rc.left).max(10), (rc.bottom - rc.top).max(10))
+}
+
+fn default_bounds() -> [i32; 4] {
+    let wa = win::primary_work_area();
+    let mut w = (wa.w as f64 * 0.62) as i32;
+    let mut h = w * 9 / 16;
+    if h as f64 > wa.h as f64 * 0.86 {
+        h = (wa.h as f64 * 0.86) as i32;
+        w = h * 16 / 9;
+    }
+    [wa.x + wa.w - w - 24, wa.y + (wa.h - h) / 2, w, h]
+}
+
+unsafe extern "system" fn box_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_SIZE => {
+            if has_ctx() {
+                let c = ctx();
+                let (w, h) = (low_word(lp) as i32, hi_word(lp) as i32);
+                if c.label != 0 { MoveWindow(c.label, 0, 0, w, h, 1); }
+                for it in &c.items { MoveWindow(it.hwnd as HWND, 0, 0, w, h, 1); }
+            }
+            0
+        }
+        WM_CLOSE => {
+            // 关闭 = 本轮暂停：先隐藏，交由 tick 放行所有已捕获窗口
+            PAUSE_REQ.store(true, Ordering::SeqCst);
+            unsafe { ShowWindow(hwnd, SW_HIDE); }
+            0
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+}
+
+/// 创建盒窗口（只创建一次）。返回是否可用。
+fn ensure(shared: &SharedRef, topmost: bool, bounds: [i32; 4]) -> bool {
+    if has_ctx() {
+        let c = ctx();
+        if unsafe { IsWindow(c.hwnd) } != 0 { return true; }
+        BOX_PTR.store(0, Ordering::SeqCst);
+    }
+    unsafe {
+        let inst = GetModuleHandleW(std::ptr::null());
+        let cls = wide(BOX_CLASS);
+        let wc = WNDCLASSW {
+            style: 0,
+            lpfnWndProc: box_wndproc,
+            cbClsExtra: 0, cbWndExtra: 0,
+            hInstance: inst, hIcon: 0, hCursor: 0,
+            hbrBackground: (COLOR_WINDOW + 1) as isize,
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: cls.as_ptr(),
+        };
+        RegisterClassW(&wc);
+
+        let b = if bounds[2] > 200 && bounds[3] > 150 { bounds } else { default_bounds() };
+        let title = wide("红蜘蛛窗口盒");
+        let style = (WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN) as u32;
+        let hwnd = CreateWindowExW(if topmost { 0x0000_0008 } else { 0 }, cls.as_ptr(), title.as_ptr(),
+            style, b[0], b[1], b[2], b[3], 0, 0, inst, 0);
+        if hwnd == 0 {
+            shared.lock().unwrap().log("窗口盒创建失败");
+            return false;
+        }
+
+        let hint = wide("等待红蜘蛛全屏窗口…\r\n它一出现就会被塞进这个框里，拖到角落即可。");
+        let st = (WS_CHILD | WS_VISIBLE | SS_CENTER as isize) as u32;
+        let label = CreateWindowExW(0, wide("STATIC").as_ptr(), hint.as_ptr(), st,
+            0, 0, b[2], b[3], hwnd, 0, inst, 0);
+
+        let base = shared.lock().unwrap().base.clone();
+        let boxed = Box::new(BoxCtx { hwnd, label, items: Vec::new(), paused: false, base, title: String::new() });
+        BOX_PTR.store(Box::into_raw(boxed) as isize, Ordering::SeqCst);
+    }
+    shared.lock().unwrap().log("窗口盒已创建");
+    true
+}
+
+fn save_bounds(shared: &SharedRef) {
+    if !has_ctx() { return; }
+    let h = ctx().hwnd;
+    unsafe {
+        if IsWindow(h) == 0 { return; }
+        let mut rc: RECT = Default::default();
+        GetWindowRect(h, &mut rc);
+        if rc.right - rc.left < 200 || rc.bottom - rc.top < 150 { return; }
+        let b = [rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top];
+        let mut s = shared.lock().unwrap();
+        if s.store.settings.box_bounds != b {
+            s.store.settings.box_bounds = b;
+            s.persist();
+        }
+    }
+}
+
+fn show(c: &BoxCtx, topmost: bool) {
+    unsafe {
+        if IsWindow(c.hwnd) == 0 { return; }
+        ShowWindow(c.hwnd, SW_SHOWNOACTIVATE);
+        let after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        SetWindowPos(c.hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+fn hide(shared: &SharedRef, c: &BoxCtx) {
+    save_bounds(shared);
+    unsafe { if IsWindow(c.hwnd) != 0 { ShowWindow(c.hwnd, SW_HIDE); } }
+}
+
+// ---------------- 目标识别 ----------------
+
+struct ScanCtx {
+    names: Vec<String>,
+    dir: String,
+    hits: Vec<Hit>,
+}
+
+struct Hit {
+    hwnd: i64,
+    title: String,
+    class: String,
+    process: String,
+}
+
+fn norm_name(s: &str) -> String {
+    let t = s.trim().to_ascii_lowercase();
+    let stripped = t.strip_suffix(".exe").unwrap_or(&t).to_string();
+    stripped.trim().to_string()
+}
+
+fn matches(c: &ScanCtx, process: &str, exe: &str) -> bool {
+    let p = norm_name(process);
+    for n in &c.names {
+        let n = norm_name(n);
+        if !n.is_empty() && p == n { return true; }
+    }
+    if !c.dir.is_empty() && !exe.is_empty() {
+        let d = c.dir.trim_end_matches('\\').to_ascii_lowercase();
+        if exe.to_ascii_lowercase().starts_with(&d) { return true; }
+    }
+    false
+}
+
+unsafe extern "system" fn scan_cb(h: HWND, lp: LPARAM) -> i32 {
+    let c = &mut *(lp as *mut ScanCtx);
+    if IsWindowVisible(h) == 0 || IsIconic(h) != 0 { return 1; }
+    if GetAncestor(h, GA_ROOT) != h { return 1; }
+    let mut pid: u32 = 0;
+    GetWindowThreadProcessId(h, &mut pid);
+    if pid == 0 || pid == GetCurrentProcessId() { return 1; }
+
+    let (process, exe) = win::process_path(pid);
+    if process.is_empty() || !matches(c, &process, &exe) { return 1; }
+
+    // 无边框：有 CAPTION 且不是 POPUP 的当作普通窗口，不抢
+    let style = GetWindowLongPtrW(h, GWL_STYLE);
+    if (style & WS_CAPTION) != 0 && (style & WS_POPUP) == 0 { return 1; }
+
+    let mut rc: RECT = Default::default();
+    if GetWindowRect(h, &mut rc) == 0 { return 1; }
+    let (w, ht) = (rc.right - rc.left, rc.bottom - rc.top);
+    if w < 320 || ht < 240 { return 1; }
+
+    let mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+    let mut mi: MONITORINFO = Default::default();
+    mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    if GetMonitorInfoW(mon, &mut mi) == 0 { return 1; }
+    let (mw, mh) = (mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top);
+    if (w as f64) < mw as f64 * 0.85 || (ht as f64) < mh as f64 * 0.85 { return 1; }
+
+    let mut cls_buf = [0u16; 256];
+    GetClassNameW(h, cls_buf.as_mut_ptr(), 256);
+    let n = GetWindowTextLengthW(h);
+    let mut tb = vec![0u16; (n + 2) as usize];
+    GetWindowTextW(h, tb.as_mut_ptr(), (n + 2) as i32);
+
+    c.hits.push(Hit { hwnd: h as i64, title: from_wide(&tb), class: from_wide(&cls_buf), process });
+    1
+}
+
+fn scan(names: &str, dir: &str) -> Vec<Hit> {
+    let mut c = ScanCtx {
+        names: names.split(|ch| ch == ',' || ch == ';' || ch == '|').map(|s| s.to_string()).collect(),
+        dir: dir.trim().to_string(),
+        hits: Vec::new(),
+    };
+    unsafe { EnumWindows(scan_cb, &mut c as *mut _ as LPARAM); }
+    c.hits
+}
+
+// ---------------- 套/还原 ----------------
+
+fn apply(c: &BoxCtx, h: i64) -> bool {
+    unsafe {
+        let hw = h as HWND;
+        if IsWindow(hw) == 0 { return false; }
+        let style = GetWindowLongPtrW(hw, GWL_STYLE);
+        let ex = GetWindowLongPtrW(hw, GWL_EXSTYLE);
+        // 不强行加 WS_VISIBLE：目标自己隐藏时要保持隐藏
+        let want_style = (style | WS_CHILD | WS_CLIPSIBLINGS)
+            & !(WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU
+                | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_DISABLED);
+        let want_ex = ex & !(WS_EX_TOPMOST | WS_EX_APPWINDOW | WS_EX_WINDOWEDGE
+            | WS_EX_DLGMODALFRAME | WS_EX_MDICHILD);
+        if want_style != style { SetWindowLongPtrW(hw, GWL_STYLE, want_style); }
+        if want_ex != ex { SetWindowLongPtrW(hw, GWL_EXSTYLE, want_ex); }
+        if GetParent(hw) != c.hwnd { SetParent(hw, c.hwnd); }
+
+        let (w, ht) = client_size(c.hwnd);
+        let mut pt = POINT { x: 0, y: 0 };
+        ClientToScreen(c.hwnd, &mut pt);
+        let mut rc: RECT = Default::default();
+        GetWindowRect(hw, &mut rc);
+        let same = (rc.left - pt.x).abs() <= 2 && (rc.top - pt.y).abs() <= 2
+            && (rc.right - rc.left - w).abs() <= 2 && (rc.bottom - rc.top - ht).abs() <= 2;
+        if !same {
+            MoveWindow(hw, 0, 0, w, ht, 1);
+            SetWindowPos(hw, HWND_TOP, 0, 0, w, ht, SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            RedrawWindow(hw, std::ptr::null(), 0, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+        }
+        // 全屏窗口常顺手锁鼠标，这里解掉
+        ClipCursor(std::ptr::null());
+    }
+    true
+}
+
+fn detach(c: &mut BoxCtx, it: &Wrapped) {
+    unsafe {
+        let hw = it.hwnd as HWND;
+        if IsWindow(hw) == 0 { return; }
+        SetParent(hw, it.owner);
+        SetWindowLongPtrW(hw, GWL_STYLE, it.style);
+        SetWindowLongPtrW(hw, GWL_EXSTYLE, it.ex);
+        SetWindowPos(hw, HWND_NOTOPMOST, it.rect[0], it.rect[1], it.rect[2], it.rect[3],
+            SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        log(c, &format!("还原 hwnd={} {}", it.hwnd, it.title.chars().take(24).collect::<String>()));
+    }
+}
+
+fn detach_all(shared: &SharedRef, c: &mut BoxCtx) {
+    let items = std::mem::take(&mut c.items);
+    for it in &items { detach(c, it); }
+    if !items.is_empty() { publish(shared, c); }
+}
+
+fn update_title(c: &mut BoxCtx) {
+    let live = c.items.iter().filter(|w| unsafe { IsWindowVisible(w.hwnd as HWND) } != 0).count();
+    let text = if c.paused {
+        "红蜘蛛窗口盒 · 已暂停".to_string()
+    } else if c.items.is_empty() {
+        "红蜘蛛窗口盒 · 待命".to_string()
+    } else if live == 0 {
+        format!("红蜘蛛窗口盒 · 已捕获 {} 个（画面已隐藏）", c.items.len())
+    } else {
+        format!("红蜘蛛窗口盒 · 已包住 {} 个窗口", c.items.len())
+    };
+    if text == c.title { return; }
+    c.title = text.clone();
+    unsafe {
+        let t = wide(&text);
+        SetWindowTextW(c.hwnd, t.as_ptr());
+        if c.items.is_empty() { ShowWindow(c.label, SW_SHOW); } else { ShowWindow(c.label, SW_HIDE); }
+    }
+}
+
+/// 把状态写回 Shared（Tauri 线程只读这里，不直接碰 BoxCtx）
+fn publish(shared: &SharedRef, c: &mut BoxCtx) {
+    let items: Vec<BoxItemDto> = c.items.iter().map(|w| BoxItemDto {
+        hwnd: w.hwnd,
+        title: w.title.clone(),
+        process: w.process.clone(),
+        class: w.class.clone(),
+        visible: unsafe { IsWindowVisible(w.hwnd as HWND) } != 0,
+    }).collect();
+    {
+        let mut s = shared.lock().unwrap();
+        if s.box_items != items || s.box_paused != c.paused {
+            s.box_items = items;
+            s.box_paused = c.paused;
+        }
+    }
+    update_title(&mut *c);
+}
+
+// ---------------- 对外 ----------------
+
+/// 每 120ms 一轮：扫描 -> 套住 -> 重新校验。
+pub fn tick(shared: &SharedRef) {
+    let (enabled, names, dir, topmost, bounds) = {
+        let s = shared.lock().unwrap();
+        let st = &s.store.settings;
+        (st.box_enabled, st.box_targets.clone(), st.box_dir.clone(), st.box_topmost, st.box_bounds)
+    };
+
+    if !enabled {
+        if has_ctx() {
+            let c = ctx();
+            detach_all(shared, c);
+            hide(shared, c);
+        }
+        return;
+    }
+    if !ensure(shared, topmost, bounds) { return; }
+
+    let c = ctx();
+    if PAUSE_REQ.swap(false, Ordering::SeqCst) {
+        c.paused = true;
+        log(c, "用户关闭窗口盒：本轮放行");
+    }
+    if c.paused {
+        detach_all(shared, c);
+        hide(shared, c);
+        publish(shared, c);
+        return;
+    }
+
+    // 目标窗口自己关了，从名单里剔除
+    let before = c.items.len();
+    c.items.retain(|w| unsafe { IsWindow(w.hwnd as HWND) } != 0);
+    if c.items.len() != before { publish(shared, c); }
+
+    for hit in scan(&names, &dir) {
+        if c.items.iter().any(|w| w.hwnd == hit.hwnd) { continue; }
+        let hw = hit.hwnd as HWND;
+        let mut rc: RECT = Default::default();
+        unsafe { GetWindowRect(hw, &mut rc) };
+        let it = Wrapped {
+            hwnd: hit.hwnd,
+            style: unsafe { GetWindowLongPtrW(hw, GWL_STYLE) },
+            ex: unsafe { GetWindowLongPtrW(hw, GWL_EXSTYLE) },
+            rect: [rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top],
+            owner: unsafe { GetParent(hw) },
+            title: hit.title.clone(),
+            process: hit.process.clone(),
+            class: hit.class.clone(),
+        };
+        c.items.push(it);
+        log(c, &format!("捕获 hwnd={} class={} {}x{} {}", hit.hwnd, hit.class,
+            rc.right - rc.left, rc.bottom - rc.top, hit.title.chars().take(24).collect::<String>()));
+        show(c, topmost);
+        apply(c, hit.hwnd);
+        publish(shared, c);
+    }
+
+    if !c.items.is_empty() {
+        for w in c.items.clone() { apply(c, w.hwnd); }
+        show(c, topmost);
+    } else {
+        hide(shared, c);
+    }
+    publish(shared, c);
+}
+
+/// 打开窗口盒（空盒子，用于预先摆位置）
+pub fn open(shared: &SharedRef) {
+    let (topmost, bounds) = {
+        let s = shared.lock().unwrap();
+        (s.store.settings.box_topmost, s.store.settings.box_bounds)
+    };
+    if !ensure(shared, topmost, bounds) { return; }
+    let c = ctx();
+    c.paused = false;
+    PAUSE_REQ.store(false, Ordering::SeqCst);
+    show(c, topmost);
+    update_title(&mut *c);
+}
+
+/// 放行（本轮暂停）：还原所有已捕获的窗口并隐藏窗口盒，直到再次「恢复接管」
+pub fn release_all(shared: &SharedRef) {
+    if !has_ctx() { return; }
+    let c = ctx();
+    c.paused = true;
+    PAUSE_REQ.store(false, Ordering::SeqCst);
+    detach_all(shared, c);
+    hide(shared, c);
+    publish(shared, c);
+}
+
+/// 恢复接管（托盘 / 热键把窗口盒重新打开时调用）
+pub fn resume() {
+    PAUSE_REQ.store(false, Ordering::SeqCst);
+    if has_ctx() { ctx().paused = false; }
+}
+
+pub fn info(s: &Shared) -> BoxInfoDto {
+    let st = &s.store.settings;
+    BoxInfoDto {
+        enabled: st.box_enabled,
+        paused: s.box_paused,
+        topmost: st.box_topmost,
+        targets: st.box_targets.clone(),
+        dir: st.box_dir.clone(),
+        items: s.box_items.clone(),
+    }
+}
+
+/// 退出时还原所有窗口
+pub fn shutdown(shared: &SharedRef) {
+    if !has_ctx() { return; }
+    let c = ctx();
+    detach_all(shared, c);
+    save_bounds(shared);
+}

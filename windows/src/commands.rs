@@ -124,6 +124,37 @@ pub fn probe_stop_process(pid: u32, force: bool, shared: State<'_, SharedRef>) -
     Ok(msg)
 }
 
+/// 红蜘蛛窗口盒：保存设置（目标进程 / 安装目录 / 置顶 / 开关）。
+#[tauri::command]
+pub fn set_box(enabled: bool, targets: String, dir: String, topmost: bool,
+    shared: State<'_, SharedRef>) -> Result<(), String> {
+    let mut s = shared.inner().lock().unwrap();
+    s.store.settings.box_enabled = enabled;
+    s.store.settings.box_targets = targets.trim().to_string();
+    s.store.settings.box_dir = dir.trim().trim_end_matches('\\').to_string();
+    s.store.settings.box_topmost = topmost;
+    s.persist();
+    s.notify_sys();
+    s.log(&format!("窗口盒设置：{} 目标=[{}] 目录=[{}] 置顶={}",
+        if enabled { "开" } else { "关" }, s.store.settings.box_targets, s.store.settings.box_dir, topmost));
+    Ok(())
+}
+
+/// 窗口盒动作：open = 打开空盒子（先用它摆好位置）；release = 放行并隐藏。
+#[tauri::command]
+pub fn box_action(action: String, shared: State<'_, SharedRef>) -> Result<String, String> {
+    let sys = { shared.inner().lock().unwrap().sys_hwnd };
+    if sys == 0 { return Err("系统线程尚未启动".into()); }
+    let (msg, text) = match action.as_str() {
+        "open" => (WM_BOX_OPEN, "窗口盒已打开"),
+        "release" => (WM_BOX_RELEASE, "已放行并隐藏窗口盒"),
+        other => return Err(format!("未知动作: {}", other)),
+    };
+    unsafe { PostMessageW(sys as HWND, msg, 0, 0); }
+    shared.inner().lock().unwrap().log(&format!("窗口盒：{}", text));
+    Ok(text.to_string())
+}
+
 #[tauri::command]
 pub fn frontend_log(msg: String, shared: State<'_, SharedRef>) {
     shared.inner().lock().unwrap().log(&format!("[UI] {}", msg));
