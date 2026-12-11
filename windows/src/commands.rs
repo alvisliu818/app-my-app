@@ -155,6 +155,17 @@ pub fn box_action(action: String, shared: State<'_, SharedRef>) -> Result<String
     Ok(text.to_string())
 }
 
+/// 键鼠守卫开关。
+#[tauri::command]
+pub fn set_input_guard(enabled: bool, shared: State<'_, SharedRef>) -> Result<(), String> {
+    let mut s = shared.inner().lock().unwrap();
+    s.store.settings.input_guard = enabled;
+    s.persist();
+    s.notify_sys();
+    s.log(if enabled { "键鼠守卫：开" } else { "键鼠守卫：关" });
+    Ok(())
+}
+
 #[tauri::command]
 pub fn frontend_log(msg: String, shared: State<'_, SharedRef>) {
     shared.inner().lock().unwrap().log(&format!("[UI] {}", msg));

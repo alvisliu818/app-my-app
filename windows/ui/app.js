@@ -822,10 +822,13 @@
         <div class="form-row"><label>盒窗口安装目录（可选，按目录认进程）</label><input id="st-box-dir" value="${escapeAttr(s.box_dir || '')}" /></div>
       </div>
       <label class="chk"><input type="checkbox" id="st-box-top" ${s.box_topmost !== false ? 'checked' : ''}/> 窗口盒置顶（广播时浮在工作窗口上方）</label>
+      <p class="desc" style="margin-top:14px;font-weight:600">键鼠</p>
+      <label class="chk"><input type="checkbox" id="st-input-guard" ${s.input_guard !== false ? 'checked' : ''}/> 键鼠守卫：红蜘蛛「锁键鼠」时拆掉它的全局钩子（结束 redhooks.dll 里的钩子线程，广播画面照常刷新）</label>
       <p class="desc" style="margin-top:10px">
         默认热键可在顶部「快捷键」里逐项自定义、留空禁用、总开关关闭并检测是谁占用了键位。
         关闭窗口会最小化到托盘，托盘菜单可直接应用/保存布局或打开快捷键设置。
         窗口盒平时隐藏，红蜘蛛一全屏就自动弹出；Win+Alt+B 开关，细节见顶部「窗口盒」。
+        键鼠守卫默认开：红蜘蛛锁键鼠时会结束它的钩子线程（Win+Alt+K 开关），广播画面不受影响。
       </p>`,
       [{ label: '取消' }, { label: '保存设置', primary: true, action: async () => {
           const ns = {
@@ -843,7 +846,8 @@
             box_targets: $('st-box-targets').value.trim(),
             box_dir: $('st-box-dir').value.trim(),
             box_topmost: $('st-box-top').checked,
-            box_bounds: s.box_bounds || [0, 0, 0, 0]
+            box_bounds: s.box_bounds || [0, 0, 0, 0],
+            input_guard: $('st-input-guard').checked
           };
           S.settings = ns; S.autostart = ns.auto_start;
           try { await invoke('update_settings', { settings: ns }); toast('设置已保存并生效'); renderAll(); }
@@ -870,8 +874,11 @@
         目标进程：${escapeHtml(b.targets || '（空）')}${b.dir ? '<br/>安装目录：' + escapeHtml(b.dir) : ''}</p>
       <p class="desc" style="font-weight:600;margin-top:12px">当前捕获</p>
       ${list}
-      <p class="desc" style="margin-top:10px">热键 Win+Alt+B 开关窗口盒；目标进程 / 安装目录在「设置」里改（按目录认更稳，改名或多进程也能认）。
-      红蜘蛛的全局键鼠钩子不受影响：老师开「锁定键鼠」时键盘照样被吞，这里只解决霸屏。</p>`,
+      <p class="desc" style="font-weight:600;margin-top:12px">键鼠</p>
+      <p class="desc">键鼠守卫：<b>${b.input_guard ? '开' : '关'}</b>${b.input_kills ? `　已拆钩子 ${b.input_kills} 次` : ''}
+        —— 红蜘蛛「锁键鼠」时它会用 redhooks.dll 装全局键鼠钩子，守卫会结束那个钩子线程（钩子随线程销毁，键鼠立刻恢复），
+        广播画面在别的线程上，照常刷新。</p>
+      <p class="desc" style="margin-top:10px">热键 Win+Alt+B 开关窗口盒、Win+Alt+K 开关键鼠守卫；目标进程 / 安装目录在「设置」里改（按目录认更稳，改名或多进程也能认）。</p>`,
       [
         { label: '关闭' },
         { label: '放行并隐藏', action: async () => {
@@ -882,6 +889,14 @@
         { label: b.paused ? '恢复接管' : '打开空盒子（摆位置）', action: async () => {
             try { await invoke('box_action', { action: 'open' }); toast(b.paused ? '已恢复接管' : '窗口盒已打开，拖到想要的位置即可'); S = await invoke('get_state'); renderAll(); }
             catch (e) { toast('操作失败：' + e, true); }
+            return false;
+          } },
+        { label: b.input_guard ? '关闭键鼠守卫' : '开启键鼠守卫', action: async () => {
+            try {
+              await invoke('set_input_guard', { enabled: !b.input_guard });
+              S = await invoke('get_state'); renderAll();
+              toast(b.input_guard ? '键鼠守卫已关闭' : '键鼠守卫已开启');
+            } catch (e) { toast('操作失败：' + e, true); }
             return false;
           } },
         { label: b.enabled ? '关闭窗口盒' : '开启窗口盒', primary: true, action: async () => {

@@ -5,6 +5,7 @@ mod commands;
 mod engine;
 mod ffi;
 mod hotkeys;
+mod input;
 mod model;
 mod sys;
 mod win;
@@ -76,6 +77,7 @@ fn main() {
             commands::probe_stop_process,
             commands::set_box,
             commands::box_action,
+            commands::set_input_guard,
             commands::quit,
         ])
         .run(tauri::generate_context!())

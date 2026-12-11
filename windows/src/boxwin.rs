@@ -176,7 +176,7 @@ struct Hit {
     process: String,
 }
 
-fn norm_name(s: &str) -> String {
+pub(crate) fn norm_name(s: &str) -> String {
     let t = s.trim().to_ascii_lowercase();
     let stripped = t.strip_suffix(".exe").unwrap_or(&t).to_string();
     stripped.trim().to_string()
@@ -445,6 +445,8 @@ pub fn info(s: &Shared) -> BoxInfoDto {
         targets: st.box_targets.clone(),
         dir: st.box_dir.clone(),
         items: s.box_items.clone(),
+        input_guard: st.input_guard,
+        input_kills: s.input_kills,
     }
 }
 

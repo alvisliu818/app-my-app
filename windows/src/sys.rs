@@ -144,6 +144,9 @@ fn refresh() {
         // 关着 -> 打开的瞬间解除「本轮放行」，否则重新打开也不会再套
         if st.box_enabled && !c.box_timer { crate::boxwin::resume(); }
         c.box_timer = st.box_enabled;
+        // 键鼠守卫：300ms 一轮，发现 redhooks 钩子线程就拆掉
+        KillTimer(c.hwnd, TIMER_INPUT);
+        if st.input_guard { SetTimer(c.hwnd, TIMER_INPUT, 300, 0); }
     }
     register_from_settings(&mut *c);
 }
@@ -189,6 +192,7 @@ fn cleanup() {
         if c.hook != 0 { UnhookWindowsHookEx(c.hook); c.hook = 0; }
         KillTimer(c.hwnd, TIMER_GUARD);
         KillTimer(c.hwnd, TIMER_BOX);
+        KillTimer(c.hwnd, TIMER_INPUT);
         crate::boxwin::shutdown(&c.shared);
         unregister_all(&mut *c);
         let mut nid: NOTIFYICONDATAW = Default::default();
@@ -209,6 +213,7 @@ unsafe extern "system" fn sys_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         WM_TIMER => {
             if wp == TIMER_BOX { crate::boxwin::tick(&ctx().shared); }
+            else if wp == TIMER_INPUT { crate::input::tick(&ctx().shared); }
             else { engine::guard_tick(&ctx().shared); }
         }
         WM_BOX_OPEN => crate::boxwin::open(&ctx().shared),
@@ -237,6 +242,16 @@ fn toggle_box(shared: &SharedRef) {
     s.notify_sys();
     s.log(if v { "窗口盒：开（红蜘蛛一全屏就套住）" } else { "窗口盒：关（放行全屏）" });
     // 由 refresh() 在「关 -> 开」时解除暂停（box_timer 边沿检测）
+}
+
+/// 键鼠守卫总开关（托盘 / 热键 / 命令共用）
+fn toggle_input_guard(shared: &SharedRef) {
+    let mut s = shared.lock().unwrap();
+    s.store.settings.input_guard = !s.store.settings.input_guard;
+    let v = s.store.settings.input_guard;
+    s.persist();
+    s.notify_sys();
+    s.log(if v { "键鼠守卫：开（红蜘蛛锁键鼠就拆它的钩子）" } else { "键鼠守卫：关（不再管锁键鼠）" });
 }
 
 fn quick_capture(shared: &SharedRef) {
@@ -287,6 +302,7 @@ fn handle_hotkey(id: i32) {
                 "window_info" => note = Some(engine::window_info(None, &shared)),
                 "save_current" => { quick_capture(&shared); note = Some("已保存当前布局".into()); }
                 "toggle_box" => { toggle_box(&shared); note = Some("红蜘蛛窗口盒：已切换".into()); }
+                "toggle_input_guard" => { toggle_input_guard(&shared); note = Some("键鼠守卫：已切换".into()); }
                 _ => {}
             }
         }
@@ -300,10 +316,10 @@ fn handle_hotkey(id: i32) {
 fn handle_tray(mouse: u32) {
     let c = ctx();
     if mouse == WM_LBUTTONDBLCLK { show_main(&c.app); return; }
-    let (layouts, autostart, guard, box_on, base) = {
+    let (layouts, autostart, guard, box_on, input_guard, base) = {
         let s = c.shared.lock().unwrap();
         (s.store.layouts.clone(), autostart_get(), s.guard_on,
-         s.store.settings.box_enabled, s.base.clone())
+         s.store.settings.box_enabled, s.store.settings.input_guard, s.base.clone())
     };
     unsafe {
         let menu = CreatePopupMenu();
@@ -330,6 +346,7 @@ fn handle_tray(mouse: u32) {
         add("快捷键设置 / 检测占用…".into(), ID_HOTKEYS, false);
         add("保持状态".into(), ID_GUARD, guard);
         add("红蜘蛛窗口盒".into(), ID_BOX, box_on);
+        add("键鼠守卫（拆红蜘蛛的键鼠钩子）".into(), ID_INPUT_GUARD, input_guard);
         add("开机自启".into(), ID_AUTOSTART, autostart);
         add("打开日志".into(), ID_LOG, false);
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
@@ -357,6 +374,7 @@ fn handle_tray(mouse: u32) {
             ID_INFO => { let t = engine::window_info(None, &shared); shared.lock().unwrap().log(&t.replace('\n', " | ")); }
             ID_GUARD => { let mut s = shared.lock().unwrap(); s.guard_on = !s.guard_on; }
             ID_BOX => toggle_box(&shared),
+            ID_INPUT_GUARD => toggle_input_guard(&shared),
             ID_AUTOSTART => {
                 let v = !autostart_get();
                 autostart_set(v);

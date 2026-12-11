@@ -38,6 +38,9 @@ pub struct Settings {
     /// 盒窗口上次的位置尺寸 [x, y, w, h]；全 0 表示用默认（右下角 62%）
     #[serde(default)]
     pub box_bounds: [i32; 4],
+    /// 键鼠守卫：红蜘蛛锁键鼠时拆掉它的全局钩子（结束 redhooks.dll 里的钩子线程）
+    #[serde(default = "default_true")]
+    pub input_guard: bool,
 }
 fn default_true() -> bool { true }
 fn default_box_targets() -> String {
@@ -50,7 +53,7 @@ impl Default for Settings {
             wait_ms: 9000, fix_style: true, launch_if_missing: true, auto_start: false,
             hotkeys_enabled: true, hotkeys: HashMap::new(),
             box_enabled: true, box_targets: default_box_targets(), box_dir: String::new(),
-            box_topmost: true, box_bounds: [0, 0, 0, 0],
+            box_topmost: true, box_bounds: [0, 0, 0, 0], input_guard: true,
         }
     }
 }
@@ -159,6 +162,9 @@ pub struct BoxInfoDto {
     pub dir: String,
     /// 已包住的窗口
     pub items: Vec<BoxItemDto>,
+    /// 键鼠守卫开关 / 已拆钩子次数
+    pub input_guard: bool,
+    pub input_kills: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

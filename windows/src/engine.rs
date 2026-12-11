@@ -29,6 +29,8 @@ pub struct Shared {
     /// 窗口盒当前捕获的窗口（由系统线程每轮写入，Tauri 线程只读）
     pub box_items: Vec<BoxItemDto>,
     pub box_paused: bool,
+    /// 键鼠守卫累计拆掉的钩子次数
+    pub input_kills: u32,
 }
 
 impl Shared {
@@ -38,7 +40,7 @@ impl Shared {
             active_layout: None, sys_hwnd: 0, app: None,
             hotkey_effective: HashMap::new(), detect_seq: 0,
             detect_result: None, last_detect: None,
-            box_items: Vec::new(), box_paused: false,
+            box_items: Vec::new(), box_paused: false, input_kills: 0,
         }
     }
     pub fn emit(&self, event: &str, text: String) {

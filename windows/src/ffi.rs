@@ -97,6 +97,52 @@ pub struct NOTIFYICONDATAW {
 }
 impl Default for NOTIFYICONDATAW { fn default() -> Self { unsafe { std::mem::zeroed() } } }
 
+// ---- Toolhelp / 线程查询（键鼠守卫用）----
+
+#[repr(C)]
+pub struct PROCESSENTRY32W {
+    pub dwSize: u32,
+    pub cntUsage: u32,
+    pub th32ProcessID: u32,
+    pub th32DefaultHeapID: usize,
+    pub th32ModuleID: u32,
+    pub cntThreads: u32,
+    pub th32ParentProcessID: u32,
+    pub pcPriClassBase: i32,
+    pub dwFlags: u32,
+    pub szExeFile: [u16; 260],
+}
+impl Default for PROCESSENTRY32W { fn default() -> Self { unsafe { std::mem::zeroed() } } }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct THREADENTRY32 {
+    pub dwSize: u32,
+    pub cntUsage: u32,
+    pub th32ThreadID: u32,
+    pub th32OwnerProcessID: u32,
+    pub tpBasePri: i32,
+    pub tpDeltaPri: i32,
+    pub dwFlags: u32,
+}
+impl Default for THREADENTRY32 { fn default() -> Self { unsafe { std::mem::zeroed() } } }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MODULEENTRY32W {
+    pub dwSize: u32,
+    pub th32ModuleID: u32,
+    pub th32ProcessID: u32,
+    pub GlblcntUsage: u32,
+    pub ProccntUsage: u32,
+    pub modBaseAddr: *mut u8,
+    pub modBaseSize: u32,
+    pub hModule: isize,
+    pub szModule: [u16; 256],
+    pub szExePath: [u16; 260],
+}
+impl Default for MODULEENTRY32W { fn default() -> Self { unsafe { std::mem::zeroed() } } }
+
 // 常用常量
 pub const NULL: isize = 0;
 pub const HWND_MESSAGE: HWND = -3;
@@ -183,6 +229,7 @@ pub const WM_BOX_OPEN: u32 = WM_APP + 4;
 pub const WM_BOX_RELEASE: u32 = WM_APP + 5;
 pub const TIMER_GUARD: usize = 1;
 pub const TIMER_BOX: usize = 2;
+pub const TIMER_INPUT: usize = 3;
 /// 窗口盒窗口类名（也是托盘/日志里出现的名字）
 pub const BOX_CLASS: &str = "WinLayoutBox";
 pub const WM_GETHOTKEY: u32 = 0x0033;
@@ -203,6 +250,15 @@ pub const SPI_GETWORKAREA: u32 = 0x0030;
 pub const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;
 pub const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 pub const PROCESS_TERMINATE: u32 = 0x0001;
+pub const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+pub const TH32CS_SNAPTHREAD: u32 = 0x0000_0004;
+pub const TH32CS_SNAPMODULE: u32 = 0x0000_0008;
+pub const TH32CS_SNAPMODULE32: u32 = 0x0000_0010;
+pub const THREAD_TERMINATE: u32 = 0x0001;
+pub const THREAD_QUERY_INFORMATION: u32 = 0x0040;
+pub const THREAD_QUERY_LIMITED_INFORMATION: u32 = 0x0800;
+/// NtQueryInformationThread 的 ThreadQuerySetWin32StartAddress
+pub const THREAD_QUERY_WIN32_START_ADDRESS: u32 = 9;
 pub const GA_ROOT: u32 = 2;
 pub const GW_HWNDPREV: u32 = 3;
 
@@ -247,6 +303,7 @@ pub const ID_GUARD: u32 = 407;
 pub const ID_LOG: u32 = 408;
 pub const ID_HOTKEYS: u32 = 409;
 pub const ID_BOX: u32 = 410;
+pub const ID_INPUT_GUARD: u32 = 411;
 pub const ID_QUIT: u32 = 999;
 
 pub const HOT_LAYOUT_BASE: i32 = 100; // Win+Alt+Shift+1..9
@@ -356,6 +413,15 @@ extern "system" {
     pub fn SetLastError(dwErrCode: u32);
     pub fn GetTickCount64() -> u64;
     pub fn Sleep(dwMilliseconds: u32);
+    pub fn CreateToolhelp32Snapshot(dwFlags: u32, th32ProcessID: u32) -> isize;
+    pub fn Process32FirstW(hSnapshot: isize, lppe: *mut PROCESSENTRY32W) -> i32;
+    pub fn Process32NextW(hSnapshot: isize, lppe: *mut PROCESSENTRY32W) -> i32;
+    pub fn Thread32First(hSnapshot: isize, lpte: *mut THREADENTRY32) -> i32;
+    pub fn Thread32Next(hSnapshot: isize, lpte: *mut THREADENTRY32) -> i32;
+    pub fn Module32FirstW(hSnapshot: isize, lpme: *mut MODULEENTRY32W) -> i32;
+    pub fn Module32NextW(hSnapshot: isize, lpme: *mut MODULEENTRY32W) -> i32;
+    pub fn OpenThread(dwDesiredAccess: u32, bInheritHandle: i32, dwThreadId: u32) -> isize;
+    pub fn TerminateThread(hThread: isize, dwExitCode: u32) -> i32;
     pub fn AttachConsole(dwProcessId: u32) -> i32;
     pub fn FreeConsole() -> i32;
 }
@@ -381,4 +447,11 @@ extern "system" {
 #[link(name = "dwmapi")]
 extern "system" {
     pub fn DwmGetWindowAttribute(hwnd: HWND, dwAttribute: u32, pvAttribute: *mut c_void, cbAttribute: u32) -> i32;
+}
+
+#[link(name = "ntdll")]
+extern "system" {
+    /// 取「线程起始地址」：ThreadQuerySetWin32StartAddress = 9（32 位进程返回 32 位地址）
+    pub fn NtQueryInformationThread(hThread: isize, infoClass: u32, info: *mut c_void,
+        infoLen: u32, returnLen: *mut u32) -> i32;
 }
