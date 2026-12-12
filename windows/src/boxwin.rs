@@ -439,7 +439,7 @@ fn apply(c: &BoxCtx, it: &Wrapped, topmost: bool) -> Option<[i32; 4]> {
 }
 
 /// 加框窗口化：不 SetParent，给窗口补标准边框，再摆进盒子客户区。
-/// 用户拖动/缩放后不强行拉回；只有最大化、铺满整屏、盒子移动或边框被应用改掉时才归位。
+/// 用户拖动/缩放/最大化后不强行拉回；只在首次捕获、盒子移动、边框被应用改掉时归位。
 fn apply_frame(c: &BoxCtx, it: &Wrapped, topmost: bool) -> Option<[i32; 4]> {
     unsafe {
         let hw = it.hwnd as HWND;
@@ -464,23 +464,11 @@ fn apply_frame(c: &BoxCtx, it: &Wrapped, topmost: bool) -> Option<[i32; 4]> {
         let mut br: RECT = Default::default();
         if GetWindowRect(c.hwnd, &mut br) == 0 { return None; }
         let box_rect = [br.left, br.top, br.right - br.left, br.bottom - br.top];
-        let mut rc: RECT = Default::default();
-        GetWindowRect(hw, &mut rc);
-        let mut mi = MONITORINFO::default();
-        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-        let mon = MonitorFromWindow(hw, MONITOR_DEFAULTTONEAREST);
-        GetMonitorInfoW(mon, &mut mi);
-        let mw = (mi.rcMonitor.right - mi.rcMonitor.left) as f64;
-        let mh = (mi.rcMonitor.bottom - mi.rcMonitor.top) as f64;
-        let full = (rc.right - rc.left) as f64 >= mw * 0.95
-            && (rc.bottom - rc.top) as f64 >= mh * 0.95;
-        let was_zoomed = IsZoomed(hw) != 0;
-        let iconic = IsIconic(hw) != 0;
-        // 真的退出最大化/最小化状态，而不是只把矩形改小
-        if was_zoomed || iconic { ShowWindow(hw, SW_RESTORE); }
         let box_moved = it.frame_box != box_rect;
 
-        if !had_frame || was_zoomed || iconic || full || box_moved {
+        // 用户点最大化 / 全屏 / 最小化就让他用：不在这里 SW_RESTORE，也不按屏幕尺寸拉回。
+        // 只有边框被目标程序改掉，或盒子本身移动了，才重新套框归位。
+        if !had_frame || box_moved {
             let after = if topmost { HWND_TOPMOST } else { HWND_TOP };
             SetWindowPos(hw, after, box_rect[0], box_rect[1], box_rect[2], box_rect[3],
                 SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
