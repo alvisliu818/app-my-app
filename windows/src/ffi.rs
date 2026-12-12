@@ -317,6 +317,7 @@ pub const ID_INPUT_GUARD: u32 = 411;
 pub const ID_BOX_TOPMOST: u32 = 412;
 pub const ID_BOX_RELEASE: u32 = 413;
 pub const ID_BOX_MAX: u32 = 414;
+pub const ID_SILENT_START: u32 = 415;
 pub const ID_QUIT: u32 = 999;
 
 pub const HOT_LAYOUT_BASE: i32 = 100; // Win+Alt+Shift+1..9

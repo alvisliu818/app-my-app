@@ -17,6 +17,9 @@ pub struct Settings {
     pub fix_style: bool,
     pub launch_if_missing: bool,
     pub auto_start: bool,
+    /// 开机自启/手动带 --silent 启动时不显示主窗口，只驻留托盘
+    #[serde(default)]
+    pub silent_start: bool,
     /// 一键关闭所有快捷键
     #[serde(default = "default_true")]
     pub hotkeys_enabled: bool,
@@ -51,6 +54,7 @@ impl Default for Settings {
         Self {
             snap_enabled: true, snap_px: 12, guard_enabled: true, guard_ms: 300,
             wait_ms: 9000, fix_style: true, launch_if_missing: true, auto_start: false,
+            silent_start: false,
             hotkeys_enabled: true, hotkeys: HashMap::new(),
             box_enabled: true, box_targets: default_box_targets(), box_dir: String::new(),
             box_topmost: true, box_bounds: [0, 0, 0, 0], input_guard: true,
@@ -289,19 +293,44 @@ pub fn autostart_get() -> bool {
     }
 }
 
-pub fn autostart_set(enabled: bool) {
+pub fn autostart_command(exe: &str, silent: bool) -> String {
+    if silent {
+        format!("\"{}\" --silent", exe)
+    } else {
+        format!("\"{}\"", exe)
+    }
+}
+
+pub fn autostart_set(enabled: bool, silent: bool) {
     unsafe {
         let mut hk: HKEY = 0;
         let key = wide(RUN_KEY);
         if RegOpenKeyExW(HKEY_CURRENT_USER, key.as_ptr(), 0, KEY_WRITE, &mut hk) != ERROR_SUCCESS { return; }
         let name = wide(RUN_VALUE);
         if enabled {
-            let cmd = wide(&format!("\"{}\"", current_exe_path()));
+            let cmd = wide(&autostart_command(&current_exe_path(), silent));
             let bytes: Vec<u8> = cmd.iter().flat_map(|c| c.to_le_bytes()).collect();
             let _ = RegSetValueExW(hk, name.as_ptr(), 0, REG_SZ, bytes.as_ptr(), bytes.len() as u32);
         } else {
             let _ = RegDeleteValueW(hk, name.as_ptr());
         }
         RegCloseKey(hk);
+    }
+}
+
+#[cfg(test)]
+mod autostart_tests {
+    use super::autostart_command;
+
+    #[test]
+    fn silent_autostart_includes_flag() {
+        assert_eq!(autostart_command(r"C:\Apps\winlayout.exe", true),
+                   "\"C:\\Apps\\winlayout.exe\" --silent");
+    }
+
+    #[test]
+    fn normal_autostart_has_no_flag() {
+        assert_eq!(autostart_command(r"C:\Apps\winlayout.exe", false),
+                   "\"C:\\Apps\\winlayout.exe\"");
     }
 }

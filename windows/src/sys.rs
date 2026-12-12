@@ -370,11 +370,11 @@ fn handle_hotkey(id: i32) {
 fn handle_tray(mouse: u32) {
     let c = ctx();
     if mouse == WM_LBUTTONDBLCLK { show_main(&c.app); return; }
-    let (layouts, autostart, guard, box_on, box_top, input_guard, base) = {
+    let (layouts, autostart, guard, box_on, box_top, input_guard, silent, base) = {
         let s = c.shared.lock().unwrap();
         (s.store.layouts.clone(), autostart_get(), s.guard_on,
          s.store.settings.box_enabled, s.store.settings.box_topmost,
-         s.store.settings.input_guard, s.base.clone())
+         s.store.settings.input_guard, s.store.settings.silent_start, s.base.clone())
     };
     unsafe {
         let menu = CreatePopupMenu();
@@ -404,6 +404,7 @@ fn handle_tray(mouse: u32) {
         add("窗口盒置顶".into(), ID_BOX_TOPMOST, box_top);
         add("键鼠守卫（拆红蜘蛛的键鼠钩子）".into(), ID_INPUT_GUARD, input_guard);
         add("开机自启".into(), ID_AUTOSTART, autostart);
+        add("静默启动（只在托盘）".into(), ID_SILENT_START, silent);
         add("打开日志".into(), ID_LOG, false);
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
         add("退出".into(), ID_QUIT, false);
@@ -434,10 +435,20 @@ fn handle_tray(mouse: u32) {
             ID_INPUT_GUARD => toggle_input_guard(&shared),
             ID_AUTOSTART => {
                 let v = !autostart_get();
-                autostart_set(v);
                 let mut s = shared.lock().unwrap();
                 s.store.settings.auto_start = v;
+                let silent = s.store.settings.silent_start;
+                autostart_set(v, silent);
                 s.persist();
+            }
+            ID_SILENT_START => {
+                let mut s = shared.lock().unwrap();
+                let v = !s.store.settings.silent_start;
+                s.store.settings.silent_start = v;
+                let auto = s.store.settings.auto_start;
+                s.persist();
+                if auto { autostart_set(true, v); }
+                s.log(if v { "静默启动：开（下次启动只在托盘）" } else { "静默启动：关" });
             }
             ID_LOG => {
                 let op = wide("open");

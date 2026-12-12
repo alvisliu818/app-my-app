@@ -815,6 +815,7 @@
       <label class="chk"><input type="checkbox" id="st-fix" ${s.fix_style !== false ? 'checked' : ''}/> 默认修复无边框窗口样式</label>
       <label class="chk"><input type="checkbox" id="st-missing" ${s.launch_if_missing !== false ? 'checked' : ''}/> 已运行的应用不重复启动</label>
       <label class="chk"><input type="checkbox" id="st-autostart" ${S.autostart ? 'checked' : ''}/> 开机自启</label>
+      <label class="chk"><input type="checkbox" id="st-silent" ${s.silent_start ? 'checked' : ''}/> 静默启动（启动时不弹主窗口，只驻留托盘；可从托盘「显示主窗口」打开）</label>
       <p class="desc" style="margin-top:14px;font-weight:600">红蜘蛛窗口盒</p>
       <label class="chk"><input type="checkbox" id="st-box" ${s.box_enabled !== false ? 'checked' : ''}/> 红蜘蛛窗口盒：把它弹出的全屏窗口塞进一个普通窗口，让它霸不了屏</label>
       <div class="form-grid">
@@ -840,6 +841,7 @@
             fix_style: $('st-fix').checked,
             launch_if_missing: $('st-missing').checked,
             auto_start: $('st-autostart').checked,
+            silent_start: $('st-silent').checked,
             hotkeys_enabled: s.hotkeys_enabled !== false,
             hotkeys: s.hotkeys || {},
             box_enabled: $('st-box').checked,

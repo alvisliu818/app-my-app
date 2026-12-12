@@ -12,6 +12,8 @@ mod win;
 
 use std::sync::{Arc, Mutex};
 
+use tauri::Manager;
+
 use engine::{Shared, SharedRef};
 use model::*;
 
@@ -22,6 +24,10 @@ fn main() {
     let shared: SharedRef = Arc::new(Mutex::new(Shared::new(base.clone(), store)));
 
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // --silent：不显示主窗口，只驻留托盘；开机自启注册表项也会带这个参数
+    let mut silent = args.iter().any(|a| a == "--silent");
+    if silent { args.retain(|a| a != "--silent"); }
+    if shared.lock().unwrap().store.settings.silent_start { silent = true; }
     // --box：开启红蜘蛛窗口盒后直接进 GUI（盒子平时隐藏，全屏一出现才弹出）
     if args.iter().any(|a| a == "--box") {
         args.retain(|a| a != "--box");
@@ -50,6 +56,14 @@ fn main() {
                 log_line(&s.base, &format!("启动 GUI，exe={:?}", exe_dir()));
             }
             sys::start(managed.clone(), handle);
+            if silent {
+                managed.lock().unwrap().log("静默启动：只驻留托盘，不显示主窗口");
+            } else if let Some(w) = app.get_webview_window("main") {
+                let _ = w.show();
+                let _ = w.set_focus();
+            } else {
+                managed.lock().unwrap().log("启动异常：找不到 main 窗口，无法显示");
+            }
             Ok(())
         })
         .on_window_event(|window, event| {

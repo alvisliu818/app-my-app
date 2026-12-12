@@ -16,6 +16,11 @@ pub fn get_state(shared: State<'_, SharedRef>) -> UiState {
 #[tauri::command]
 pub fn save_state(settings: Settings, layouts: Vec<Layout>, shared: State<'_, SharedRef>) -> Result<(), String> {
     let mut s = shared.inner().lock().unwrap();
+    if settings.auto_start {
+        autostart_set(true, settings.silent_start);
+    } else if autostart_get() {
+        autostart_set(false, false);
+    }
     s.store.settings = settings;
     s.store.layouts = layouts;
     s.persist();
@@ -26,7 +31,11 @@ pub fn save_state(settings: Settings, layouts: Vec<Layout>, shared: State<'_, Sh
 pub fn update_settings(settings: Settings, shared: State<'_, SharedRef>) -> Result<(), String> {
     let arc = shared.inner().clone();
     let mut s = arc.lock().unwrap();
-    if autostart_get() != settings.auto_start { autostart_set(settings.auto_start); }
+    if settings.auto_start {
+        autostart_set(true, settings.silent_start);
+    } else if autostart_get() {
+        autostart_set(false, false);
+    }
     s.store.settings = settings;
     s.persist();
     s.notify_sys(); // 让系统线程重装/卸载钩子与定时器

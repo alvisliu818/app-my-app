@@ -17,7 +17,7 @@ Tauri 2 + Rust（Win32 API）实现的窗口布局管理器，放在 `app-my-app
 | 目标窗口锁定 | `Win+Alt+0` 锁定前台窗口；自动挑选优先匹配 `RedEagle.Monitor` / `REDAgent.exe`，其次「无边框且覆盖大部分工作区」，最后前台窗口 |
 | 保持状态守护 | 每 300ms 幂等检查：样式被改回 POPUP/无边框时自动修复（`guard_tick` 只管样式，不干预窗口位置/大小/最大化），`Win+Alt+G` 开关 |
 | 原始样式/矩形可跨进程还原 | 记录在 `layouts.json` 的 `originals`，`--restore` / `Win+Alt+↓` 还原 |
-| 托盘、开机自启、日志、窗口信息 | 托盘右键菜单、HKCU Run 自启项、`winlayout.log`、`Win+Alt+I` 信息 |
+| 托盘、开机自启、静默启动、日志、窗口信息 | 托盘右键菜单、HKCU Run 自启项（可带 `--silent`）、只驻留托盘不弹窗、`winlayout.log`、`Win+Alt+I` 信息 |
 | DPI 感知、显示器工作区 | `SetProcessDpiAwarenessContext(-4)` + `MonitorFromWindow/GetMonitorInfoW` |
 | 命令行单次模式 | 见下方命令行一节 |
 
@@ -68,6 +68,8 @@ Tauri 2 + Rust（Win32 API）实现的窗口布局管理器，放在 `app-my-app
 
 关闭主窗口 = 最小化到托盘，进程常驻；托盘「退出」才真正结束。
 
+设置里勾选 **静默启动**（或启动参数 `--silent`，开机自启项也会自动带上）后，启动时不创建可见主窗口，只在托盘驻留；托盘「显示主窗口」可随时打开。
+
 > **被占用时不自动回退**：所有键位都严格按设定值注册；`RegisterHotKey` 返回
 > `1409 ERROR_HOTKEY_ALREADY_REGISTERED`（本机实测 `Win+Alt` 组被 PowerToys / PixPin / IDE 等占用）
 > 就记为失败，该行显示「未生效」。请用「检测占用」定位占用者，然后把这个键改成空闲组合或留空；
@@ -108,6 +110,7 @@ winlayout.exe --selftest         :: 只读自检（窗口/工作区/显示器/�
 winlayout.exe --demo             :: 用自己启动的记事本跑一遍 启动→摆放→还原→关闭 全流程
 winlayout.exe --info | --lock
 winlayout.exe --box              :: 开着红蜘蛛窗口盒启动（等同把设置里的开关打开）
+winlayout.exe --silent           :: 静默启动：不弹主窗口，只驻留托盘（托盘「显示主窗口」可恢复）
 ```
 
 CLI 输出同时写入 `cli-output.txt` 与 `winlayout.log`（GUI 子系统下不一定有控制台）。
