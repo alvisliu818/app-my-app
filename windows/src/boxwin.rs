@@ -465,10 +465,34 @@ fn apply_frame(c: &BoxCtx, it: &Wrapped, topmost: bool) -> Option<[i32; 4]> {
         if GetWindowRect(c.hwnd, &mut br) == 0 { return None; }
         let box_rect = [br.left, br.top, br.right - br.left, br.bottom - br.top];
         let box_moved = it.frame_box != box_rect;
+        let zoomed = IsZoomed(hw) != 0;
+
+        // 红蜘蛛自己的 WM_GETMINMAXINFO 会把「最大化」限制在 1067×600 左右，
+        // 点了最大化只会在左上角缩成一小块。这里在保持最大化状态的前提下，
+        // 把它补满当前显示器的工作区（任务栏之外），而不是拉回窗口盒。
+        if zoomed {
+            let mut mi = MONITORINFO::default();
+            mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            let mon = MonitorFromWindow(hw, MONITOR_DEFAULTTONEAREST);
+            if GetMonitorInfoW(mon, &mut mi) != 0 {
+                let ww = mi.rcWork.right - mi.rcWork.left;
+                let wh = mi.rcWork.bottom - mi.rcWork.top;
+                let mut rc: RECT = Default::default();
+                GetWindowRect(hw, &mut rc);
+                let w = rc.right - rc.left;
+                let h = rc.bottom - rc.top;
+                if (w as f64) < ww as f64 * 0.9 || (h as f64) < wh as f64 * 0.9 {
+                    let after = if topmost { HWND_TOPMOST } else { HWND_TOP };
+                    SetWindowPos(hw, after, mi.rcWork.left, mi.rcWork.top, ww, wh,
+                        SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                    RedrawWindow(hw, std::ptr::null(), 0, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+                }
+            }
+        }
 
         // 用户点最大化 / 全屏 / 最小化就让他用：不在这里 SW_RESTORE，也不按屏幕尺寸拉回。
         // 只有边框被目标程序改掉，或盒子本身移动了，才重新套框归位。
-        if !had_frame || box_moved {
+        if !zoomed && (!had_frame || box_moved) {
             let after = if topmost { HWND_TOPMOST } else { HWND_TOP };
             SetWindowPos(hw, after, box_rect[0], box_rect[1], box_rect[2], box_rect[3],
                 SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
