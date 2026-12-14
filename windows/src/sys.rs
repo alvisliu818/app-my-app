@@ -21,6 +21,8 @@ struct SysCtx {
     box_timer: bool,
     /// Tauri 主窗口句柄（最小化时收进托盘要用）
     main: HWND,
+    /// 自绘的托盘图标（退出时销毁）
+    h_icon: HICON,
 }
 
 static SYS_PTR: AtomicIsize = AtomicIsize::new(0);
@@ -60,6 +62,7 @@ fn run(shared: SharedRef, app: AppHandle) {
         let boxed = Box::new(SysCtx {
             shared: shared.clone(), app: app.clone(), hwnd, hook: 0,
             registered: Vec::new(), drag: None, drag_moved: false, box_timer: false, main: 0,
+            h_icon: 0,
         });
         SYS_PTR.store(Box::into_raw(boxed) as isize, Ordering::SeqCst);
         {
@@ -175,17 +178,27 @@ fn run_detection(seq: u64) {
 
 fn add_tray(hwnd: HWND) {
     unsafe {
+        // 自绘图标（圆角蓝底 + 三块分区窗口）；画不出来就退回系统默认图标
+        let icon = crate::trayicon::create();
+        let drawn = icon != 0;
+        let icon = if drawn { icon } else { LoadIconW(0, IDI_APPLICATION) };
+        ctx().h_icon = icon;
         let mut nid: NOTIFYICONDATAW = Default::default();
         nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
         nid.hWnd = hwnd;
         nid.uID = 1;
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         nid.uCallbackMessage = TRAY_MSG;
-        nid.hIcon = LoadIconW(0, IDI_APPLICATION);
+        nid.hIcon = icon;
         let tip = wide("WinLayout · 窗口布局管家");
         let n = tip.len().min(128);
         nid.szTip[..n].copy_from_slice(&tip[..n]);
-        Shell_NotifyIconW(NIM_ADD, &mut nid);
+        let ok = Shell_NotifyIconW(NIM_ADD, &mut nid);
+        let size = GetSystemMetrics(49);
+        ctx().shared.lock().unwrap().log(&format!(
+            "托盘图标：{} {}×{}，Shell_NotifyIcon={}",
+            if drawn { "自绘" } else { "系统默认（自绘失败）" }, size, size, ok
+        ));
     }
 }
 
@@ -203,6 +216,7 @@ fn cleanup() {
         nid.hWnd = c.hwnd;
         nid.uID = 1;
         Shell_NotifyIconW(NIM_DELETE, &mut nid);
+        if c.h_icon != 0 { DestroyIcon(c.h_icon); c.h_icon = 0; }
     }
 }
 

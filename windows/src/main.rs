@@ -8,6 +8,7 @@ mod hotkeys;
 mod input;
 mod model;
 mod sys;
+mod trayicon;
 mod win;
 
 use std::sync::{Arc, Mutex};

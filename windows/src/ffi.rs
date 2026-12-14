@@ -13,6 +13,7 @@ pub type HKEY = isize;
 pub type WPARAM = usize;
 pub type LPARAM = isize;
 pub type LRESULT = isize;
+pub type HBITMAP = isize;
 
 pub type WNDPROC = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
 pub type HOOKPROC = unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT;
@@ -63,6 +64,38 @@ pub struct MONITORINFO {
     pub dwFlags: u32,
 }
 impl Default for MONITORINFO { fn default() -> Self { unsafe { std::mem::zeroed() } } }
+
+/// 托盘图标自绘用：32 位 DIB + 图标信息
+#[repr(C)]
+pub struct BITMAPINFOHEADER {
+    pub biSize: u32,
+    pub biWidth: i32,
+    pub biHeight: i32,
+    pub biPlanes: u16,
+    pub biBitCount: u16,
+    pub biCompression: u32,
+    pub biSizeImage: u32,
+    pub biXPelsPerMeter: i32,
+    pub biYPelsPerMeter: i32,
+    pub biClrUsed: u32,
+    pub biClrImportant: u32,
+}
+
+#[repr(C)]
+pub struct BITMAPINFO {
+    pub bmiHeader: BITMAPINFOHEADER,
+    pub bmiColors: [u32; 1],
+}
+impl Default for BITMAPINFO { fn default() -> Self { unsafe { std::mem::zeroed() } } }
+
+#[repr(C)]
+pub struct ICONINFO {
+    pub fIcon: i32,
+    pub xHotspot: u32,
+    pub yHotspot: u32,
+    pub hbmMask: HBITMAP,
+    pub hbmColor: HBITMAP,
+}
 
 #[repr(C)]
 pub struct MSLLHOOKSTRUCT {
@@ -411,6 +444,8 @@ extern "system" {
     pub fn TrackPopupMenuEx(hMenu: HMENU, uFlags: u32, x: i32, y: i32, hwnd: HWND, lptpm: *mut c_void) -> u32;
     pub fn DestroyMenu(hMenu: HMENU) -> i32;
     pub fn LoadIconW(hInstance: HINSTANCE, lpIconName: isize) -> HICON;
+    pub fn CreateIconIndirect(piconinfo: *const ICONINFO) -> HICON;
+    pub fn DestroyIcon(hIcon: HICON) -> i32;
     pub fn MessageBoxW(hwnd: HWND, lpText: *const u16, lpCaption: *const u16, uType: u32) -> i32;
 }
 
@@ -440,8 +475,7 @@ extern "system" {
     pub fn FreeConsole() -> i32;
 }
 
-#[link(name = "shell32")]
-extern "system" {
+#[link(name = "shell32")]extern "system" {
     pub fn ShellExecuteW(hwnd: HWND, lpOperation: *const u16, lpFile: *const u16,
         lpParameters: *const u16, lpDirectory: *const u16, nShowCmd: i32) -> isize;
     pub fn Shell_NotifyIconW(dwMessage: u32, lpData: *mut NOTIFYICONDATAW) -> i32;
@@ -461,6 +495,16 @@ extern "system" {
 #[link(name = "dwmapi")]
 extern "system" {
     pub fn DwmGetWindowAttribute(hwnd: HWND, dwAttribute: u32, pvAttribute: *mut c_void, cbAttribute: u32) -> i32;
+}
+
+#[link(name = "gdi32")]
+extern "system" {
+    /// 建 32 位 DIB 位图（hdc 可为 0，DIB_RGB_COLORS 不需要设备上下文）
+    pub fn CreateDIBSection(hdc: HDC, pbmi: *const BITMAPINFO, usage: u32,
+        ppvBits: *mut *mut c_void, hSection: isize, offset: u32) -> HBITMAP;
+    pub fn CreateBitmap(nWidth: i32, nHeight: i32, nPlanes: u16, nBitCount: u16,
+        lpBits: *const c_void) -> HBITMAP;
+    pub fn DeleteObject(ho: isize) -> i32;
 }
 
 #[link(name = "ntdll")]

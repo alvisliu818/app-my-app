@@ -143,6 +143,7 @@ cargo build --release
 | `src/input.rs` | 键鼠守卫：找 `redhooks.dll` 里的钩子线程并结束它（Toolhelp + NtQueryInformationThread） |
 | `src/hotkeys.rs` | 23 个动作定义、组合键解析、逐键占用探测、WM_GETHOTKEY 确证、候选进程评分与差异推断 |
 | `src/sys.rs` | 系统线程：托盘、热键、鼠标钩子、定时器 |
+| `src/trayicon.rs` | 托盘图标：运行时按像素自绘（圆角蓝底 + 三块分区窗口），按 `SM_CXSMICON` 出 16/24px，不依赖 exe 资源 |
 | `src/commands.rs` | Tauri 命令 |
 | `src/main.rs` | 入口、CLI、Tauri Builder |
 | `ui/` | 可视化布局编辑器（画布拖动/贴边/多层、属性面板、对话框） |
@@ -159,6 +160,8 @@ cargo build --release
   所以本版不自动 UAC 提权；个别特权进程窗口若改不动，右键 `winlayout.exe` → 以管理员身份运行即可。
 - Windows 自带「贴靠窗口」若同时开启，拖到屏幕边缘可能与本工具叠加生效，可在设置里关掉本工具的贴边。
 - **托盘**：主窗口点关闭、点最小化都只是**收进托盘**（任务栏不留按钮，进程继续守着热键/贴边/窗口盒）；
+  托盘图标是代码画的（`src/trayicon.rs`）：圆角蓝色方块 + 左边一块、右边上下两块的白色分区，
+  按系统小图标尺寸（`SM_CXSMICON`，100% 缩放 16px、150% 缩放 24px）现场渲染，换缩放比例也不会糊。
   托盘图标双击或右键「显示主窗口」叫回来，右键「退出」才是真退出。
 
 ## 八、内置窗口盒（WinLayout 版）
