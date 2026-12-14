@@ -29,7 +29,7 @@ impl Col {
 const BG_TOP: Col = Col::rgb(0x4C, 0x92, 0xF8);
 const BG_BOTTOM: Col = Col::rgb(0x12, 0x3A, 0xA8);
 const PANE: Col = Col::rgb(0xF5, 0xF9, 0xFF);
-const BAR: Col = Col::rgb(0x2E, 0x79, 0xE8);
+const BAR: Col = Col::rgb(0x1D, 0x63, 0xD6);
 
 /// 底、左块、右上块、右下块（归一化坐标 x0,y0,x1,y1）
 const BG: [f64; 4] = [0.0, 0.0, 1.0, 1.0];
@@ -40,7 +40,7 @@ const PANES: [[f64; 4]; 3] = [
 ];
 const BG_R: f64 = 0.205;
 const PANE_R: f64 = 0.062;
-const BAR_H: f64 = 0.072;
+const BAR_H: f64 = 0.090;
 
 /// 归一化坐标下，点是否落在圆角矩形里
 fn in_round_rect(x: f64, y: f64, rc: [f64; 4], r: f64) -> bool {
@@ -102,11 +102,11 @@ pub fn render_bgra(size: i32) -> Vec<u8> {
                     if !in_round_rect(x, y, *pane, PANE_R) {
                         continue;
                     }
-                    over(&mut c, PANE, 1.0);
-                    // 标题栏：贴在该块顶部
-                    let bar = [pane[0], pane[1], pane[2], pane[1] + BAR_H];
-                    if in_round_rect(x, y, bar, PANE_R * 0.7) {
+                    // 顶部一条标题栏：直接复用该块圆角，只换颜色，形状不会溢出到块外
+                    if y <= pane[1] + BAR_H {
                         over(&mut c, BAR, 1.0);
+                    } else {
+                        over(&mut c, PANE, 1.0);
                     }
                 }
             }
